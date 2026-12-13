@@ -8,7 +8,7 @@ import sys
 from functools import partial
 
 sys.path.insert(0, "/opt/guard")
-from bridge import bridge
+from bridge import bridge, pipe
 
 def restrict_payload():
     # PID namespace isolation and socket-family restrictions also cover host
@@ -142,8 +142,28 @@ async def main():
         elif age>300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
             monitor.refresh=asyncio.create_task(monitor.check(fast=True))
         return not any(monitor.items)
+    async def peer_relay(reader, writer):
+        upstream = None
+        try:
+            other, upstream = await asyncio.open_unix_connection("/run/claude-bridge")
+            upstream.write(b"GUARD PEER\r\n\r\n")
+            await upstream.drain()
+            pumps = [asyncio.create_task(pipe(reader, upstream)), asyncio.create_task(pipe(other, writer))]
+            try:
+                await asyncio.gather(*pumps)
+            finally:
+                for p in pumps:
+                    p.cancel()
+                await asyncio.gather(*pumps, return_exceptions=True)
+        except OSError:
+            pass
+        finally:
+            writer.close()
+            if upstream:
+                upstream.close()
     monitor_server=await asyncio.start_server(monitor.handle,"127.0.0.1",PORT)
     broker=await start() if os.getenv("SESSION_BROWSER_TZ") and os.path.exists("/opt/google/chrome/chrome") else None
+    peer_server=await asyncio.start_server(peer_relay,"127.0.0.1",18208) if (os.path.exists("/opt/claude/codex") or os.path.exists("/opt/claude/agy")) else None
     listener = await asyncio.start_server(partial(bridge, host_side=False,authorize=authorize), "127.0.0.1", 6960)
     dns = await asyncio.create_subprocess_exec("/usr/bin/python3", "-I", "/opt/guard/resolver.py", env={**os.environ, "CLAUDE_DOH_PROXY_PORT": "6960"})
     try:
@@ -168,6 +188,7 @@ async def main():
         return await wait_for_cli(child,monitor)
     finally:
         if broker: broker.close()
+        if peer_server: peer_server.close()
         listener.close()
         if dns.returncode is None:
             dns.terminate()

@@ -11,6 +11,7 @@ TARGET_USER="${SUDO_USER:-${USER:-}}"
 CLAUDE_REAL_BIN=""
 INSTALL_DEPS=0
 SKIP_WSL_CONF=0
+PEER_CLI_MODE="keep"
 
 usage() {
   cat <<'EOF'
@@ -22,6 +23,8 @@ Options:
                           (default: auto-detect ~/.npm-global/bin/claude or existing binary)
   --install-deps          Install missing apt packages (bubblewrap, iptables, whiptail, curl, locales, libseccomp2)
   --skip-wsl-conf         Do not touch /etc/wsl.conf
+  --enable-peer-cli       Allow sandboxed Claude Code to invoke host codex and agy CLIs via broker
+  --disable-peer-cli      Disable host codex/agy broker (fully closed sandbox)
   -h, --help              Show this help message
 EOF
 }
@@ -42,6 +45,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-wsl-conf)
       SKIP_WSL_CONF=1
+      shift
+      ;;
+    --enable-peer-cli)
+      PEER_CLI_MODE="enable"
+      shift
+      ;;
+    --disable-peer-cli)
+      PEER_CLI_MODE="disable"
       shift
       ;;
     -h|--help)
@@ -202,8 +213,16 @@ cp -f \
   "$REPO_DIR/guard/project/outer.py" \
   "$REPO_DIR/guard/project/panel.py" \
   "$REPO_DIR/guard/project/passwd" \
+  "$REPO_DIR/guard/project/peer-cli" \
+  "$REPO_DIR/guard/project/peer.py" \
   "$REPO_DIR/guard/project/routing.py" \
   "$INSTALL_BASE/project/"
+
+if [[ "$PEER_CLI_MODE" == "enable" ]]; then
+  printf '{"enabled": true}\n' > "$INSTALL_BASE/project/peer-cli.json"
+elif [[ "$PEER_CLI_MODE" == "disable" ]]; then
+  printf '{"enabled": false}\n' > "$INSTALL_BASE/project/peer-cli.json"
+fi
 
 # Build pre-warmed Latin-only fontconfig cache for fast, zero-CJK headless Chrome startups
 if command -v fc-cache >/dev/null 2>&1 && [[ -f "$INSTALL_BASE/project/fonts.conf" ]]; then
@@ -265,7 +284,8 @@ chmod 0755 \
   "$INSTALL_BASE/project/claude-browser" \
   "$INSTALL_BASE/project/distro-region" \
   "$INSTALL_BASE/project/gate-client" \
-  "$INSTALL_BASE/project/network"
+  "$INSTALL_BASE/project/network" \
+  "$INSTALL_BASE/project/peer-cli"
 /usr/bin/python3 -I -m py_compile "$INSTALL_BASE/resolver.py" "$INSTALL_BASE/project/"*.py >/dev/null 2>&1 || true
 
 # 5. Install systemd units, profile.d script, and sudoers whitelist

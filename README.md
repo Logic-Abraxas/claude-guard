@@ -11,6 +11,7 @@
    * 每次会话创建全新独立网络命名空间（`unshare --map-root-user --net`）并用 `bwrap --unshare-all --cap-drop ALL` 隔离文件系统与宿主接口（`/init`、`/run/WSL`、`/run/docker.sock`、`/run/user/<uid>/bus` 均不可见）。
    * 沙箱内**仅有 `lo` 网卡、无默认路由、无公网网卡**，物理层面无法直连外网；按项目路径 SHA-256 分配独立 `private_home`，禁止 `--bare` 绕过安全钩子。
    * **全入口锁定与无感安全升级**：同时将 `~/.local/bin/claude` 与 `~/.npm-global/bin/claude` 均软链到守卫入口（`entry`/`outer.py` 直指底层 `node_modules/@anthropic-ai/claude-code/bin/claude.exe`），彻底消除 `PATH` 中的裸跑入口；运行 `claude update` 时自动通过守卫代理完成 `npm` 升级并免 `sudo` 重新锁定 `~/.npm-global/bin/claude`（即使手动运行 `npm install -g @anthropic-ai/claude-code`，下次执行 `claude` 也会自动免 `sudo` 自愈重新锁定）。
+   * **可选多 AI 协作桥接（`--enable-peer-cli`）**：在不放开 `bwrap` / `seccomp` / `13/13` 门禁、也不暴露宿主机 `~/.codex` 与 `~/.gemini` 凭据的前提下，通过 `/run/claude-bridge` 白名单 Broker 让沙箱内 Claude Code 自由调用宿主 `codex` 与 `agy` CLI（支持指定具体模型与推理强度，如 `agy --model gemini-4-neon-high -p ...`、`codex exec -m ...`；子进程自动放入 `app.slice`，流式回传 stdout/stderr，中断即清理进程组；不调用时 0 CPU/内存开销）。可通过安装参数 `--enable-peer-cli` / `--disable-peer-cli` 或环境变量 `CLAUDE_GUARD_ENABLE_PEER_CLI=1|0` 随时开关。
 2. **Seccomp 系统调用封锁**
    * 对 Claude CLI 子进程加载 `libseccomp` 策略：`socket()` 仅允许 `AF_INET`（直接封死 `AF_INET6`、`AF_UNIX`），限制 `socketpair()` 仅允许流式 IPC，禁用 `io_uring_setup`、`ptrace`、`process_vm_writev`、`pidfd_getfd`。
 3. **强制 IPv4-Only、公网 UDP 阻断与 WebRTC 防泄露**
@@ -90,6 +91,8 @@ claude-wsl-guard/
 │       ├── measure.py                 # 13 项合规实测执行器（含时钟偏差与 DNS 断线兜底检测）
 │       ├── managed.json               # 挂载至 /etc/claude-code/managed-settings.json 的托管门禁
 │       ├── network                    # 沙箱 netns 初始化（启用 lo、禁用 IPv6）
+│       ├── peer.py                    # 宿主侧白名单多 AI Broker（受控调度 codex / agy，自动入 app.slice）
+│       ├── peer-cli                   # 沙箱内轻量桥接客户端（挂载为 /opt/claude/codex 与 /opt/claude/agy）
 │       ├── hosts / passwd / group     # 沙箱最小化系统文件
 └── system/                            # 系统集成模板
     ├── claude-distro-locale.sh        # -> /etc/profile.d/claude-distro-locale.sh
@@ -138,6 +141,7 @@ sudo ./install.sh --install-deps
 > **常用可选参数**：
 > * `--user <username>`：显式指定目标 WSL 用户名（默认自动取 `$SUDO_USER`）
 > * `--claude-bin <path>`：显式指定真实 Claude 二进制路径（默认自动探测 `~/.npm-global/bin/claude` 等）
+> * `--enable-peer-cli` / `--disable-peer-cli`：开启或关闭沙箱内 Claude 调用宿主机 `codex` / `agy` CLI 的多 AI 协作桥接（也支持会话级环境变量 `CLAUDE_GUARD_ENABLE_PEER_CLI=1|0` 覆盖）
 > * `--skip-wsl-conf`：不自动修改 `/etc/wsl.conf`
 
 ### 第三步：确保 `~/.local/bin` 位于 `PATH` 最前面

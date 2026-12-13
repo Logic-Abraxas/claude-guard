@@ -10,13 +10,20 @@ async def pipe(reader, writer):
     if writer.can_write_eof():
         writer.write_eof()
 
-async def bridge(reader, writer, *, host_side, snapshot=None, authorize=None, connect_proxy=asyncio.open_connection):
+async def bridge(reader, writer, *, host_side, snapshot=None, authorize=None, connect_proxy=asyncio.open_connection, peer_handler=None):
     current=asyncio.current_task()
     _live.add(current)
     upstream = None
     try:
         if host_side:
             header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 12)
+            if header==b"GUARD PEER\r\n\r\n":
+                if peer_handler:
+                    await peer_handler(reader, writer)
+                else:
+                    writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    await writer.drain()
+                return
             if header==b"GUARD SNAPSHOT\r\n\r\n" and snapshot:
                 import json
                 evidence=await asyncio.to_thread(snapshot)

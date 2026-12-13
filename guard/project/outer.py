@@ -13,6 +13,7 @@ sys.path.insert(0, "/usr/local/lib/claude-dns-guard/project")
 from bridge import bridge
 import panel
 import hostgate
+import peer
 
 BASE = Path("/usr/local/lib/claude-dns-guard")
 HOME = Path.home()
@@ -153,7 +154,7 @@ def share_wsl_data(opt):
             else: opt.extend(["--ro-bind", "/dev/null", str(m)])
             hidden.append(m)
 
-def args(sock, private_home, cmd, region):
+def args(sock, private_home, cmd, region, peer_on=False):
     opt = ["--unshare-all","--share-net","--uid","1000","--gid","1000","--cap-drop","ALL",
            "--new-session","--die-with-parent","--proc","/proc","--dev","/dev",
            "--tmpfs","/tmp","--dir","/run","--dir","/etc","--dir","/home",
@@ -180,6 +181,9 @@ def args(sock, private_home, cmd, region):
                 "--ro-bind",str(cli),"/opt/claude/claude","--ro-bind",sock,"/run/claude-bridge"])
     if Path("/opt/google/chrome/chrome").is_file():
         opt.extend(["--ro-bind","/opt/google/chrome","/opt/google/chrome","--ro-bind",str(BASE/"project/claude-browser"),"/opt/claude/claude-browser"])
+    if peer_on and (BASE/"project/peer-cli").is_file():
+        for tool in peer.ALLOWED_TOOLS:
+            opt.extend(["--ro-bind",str(BASE/"project/peer-cli"),"/opt/claude/"+tool])
     opt.extend(["--ro-bind",str(BASE/"project/managed.json"),"/etc/claude-code/managed-settings.json"])
     if info:
         opt.extend(["--dir","/workspace"])
@@ -256,7 +260,9 @@ async def main():
                     sb_claude.unlink()
                 sb_claude.symlink_to(target_link)
         sock=temp+"/bridge"
-        server=await asyncio.start_unix_server(partial(bridge,host_side=True,snapshot=hostgate.snapshot),sock)
+        peer_on=(not info) and peer.enabled(BASE)
+        peer_cb=partial(peer.handle_peer,session_cwd=cwd) if peer_on else None
+        server=await asyncio.start_unix_server(partial(bridge,host_side=True,snapshot=hostgate.snapshot,peer_handler=peer_cb),sock)
         async with server:
             region=None
             if not info:
@@ -276,7 +282,7 @@ async def main():
                     system=panel.valid(default)
                     bc=panel.valid(selected.get("browser",(default[0],"en-US" if default[1] in ("C","POSIX") else default[1])))
                     region=(system,bc,panel.locale_dir(root/"locales",system[1]))
-            environment, argv=args(sock,private_home,command,region)
+            environment, argv=args(sock,private_home,command,region,peer_on=peer_on)
             proc=await asyncio.create_subprocess_exec(*argv, env=environment)
             return await proc.wait()
 if __name__ == "__main__":

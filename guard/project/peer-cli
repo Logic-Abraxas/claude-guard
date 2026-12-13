@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+import json
+import os
+import signal
+import socket
+import struct
+import sys
+import threading
+
+PEER_PORT = 18208
+CHUNK_SIZE = 32768
+
+
+def _send_all(sock, lock, ftype, payload):
+    with lock:
+        sock.sendall(ftype + struct.pack("!I", len(payload)) + payload)
+
+
+def _recv_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError()
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def main():
+    tool = os.path.basename(sys.argv[0])
+    if tool not in ("codex", "agy"):
+        sys.stderr.write(f"peer-cli: unsupported command name '{tool}'\n")
+        return 2
+
+    sock = socket.create_connection(("127.0.0.1", PEER_PORT), timeout=10)
+    sock.settimeout(None)
+    send_lock = threading.Lock()
+
+    def _on_signal(_signum, _frame):
+        try:
+            sock.close()
+        except OSError:
+            pass
+        os._exit(130)
+
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+
+    try:
+        req = json.dumps({"tool": tool, "args": sys.argv[1:], "cwd": os.getcwd()}).encode("utf-8")
+        _send_all(sock, send_lock, b"R", req)
+
+        def forward_stdin():
+            try:
+                if not sys.stdin.isatty():
+                    while True:
+                        chunk = sys.stdin.buffer.read(CHUNK_SIZE)
+                        if not chunk:
+                            break
+                        _send_all(sock, send_lock, b"I", chunk)
+                _send_all(sock, send_lock, b"I", b"")
+            except OSError:
+                pass
+
+        threading.Thread(target=forward_stdin, daemon=True).start()
+
+        while True:
+            hdr = _recv_exact(sock, 5)
+            ftype = hdr[:1]
+            (length,) = struct.unpack("!I", hdr[1:5])
+            payload = _recv_exact(sock, length) if length else b""
+            if ftype == b"O":
+                sys.stdout.buffer.write(payload)
+                sys.stdout.buffer.flush()
+            elif ftype == b"E":
+                sys.stderr.buffer.write(payload)
+                sys.stderr.buffer.flush()
+            elif ftype == b"X":
+                return int(json.loads(payload.decode("utf-8")).get("rc", 0))
+    except EOFError:
+        return 1
+    except OSError as exc:
+        sys.stderr.write(f"peer-cli ({tool}): bridge error: {exc}\n")
+        return 1
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    sys.exit(main())
