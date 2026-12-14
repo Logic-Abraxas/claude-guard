@@ -261,7 +261,7 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
     settings = HOME/".claude/settings.json"
     local = json.loads(settings.read_text()).get("env",{}) if settings.is_file() else {}
     for k,v in {**local, **os.environ}.items():
-        if isinstance(v,str) and (k.startswith("ANTHROPIC_") or k in {"API_TIMEOUT_MS","DISABLE_TELEMETRY","DISABLE_ERROR_REPORTING","DISABLE_AUTOUPDATER","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR","COLORTERM"}):
+        if isinstance(v,str) and (k.startswith("ANTHROPIC_") or k in {"API_TIMEOUT_MS","DISABLE_TELEMETRY","DISABLE_ERROR_REPORTING","DISABLE_AUTOUPDATER","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR","COLORTERM","GITHUB_PERSONAL_ACCESS_TOKEN","GITHUB_TOKEN","GH_TOKEN"}):
             env[k]=v
     for k in ("https_proxy","http_proxy","HTTPS_PROXY","HTTP_PROXY"):
         env[k]="http://127.0.0.1:6960"
@@ -318,6 +318,17 @@ async def main():
                 if sb_claude.exists() or sb_claude.is_symlink():
                     sb_claude.unlink()
                 sb_claude.symlink_to(target_link)
+            # Ensure git inside the sandbox rewrites GitHub SSH URLs to HTTPS over the proxy
+            sb_gitconfig = private_home / ".gitconfig"
+            if not sb_gitconfig.exists():
+                sb_gitconfig.write_text(
+                    '[url "https://github.com/"]\n'
+                    '\tinsteadOf = git@github.com:\n'
+                    '\tinsteadOf = ssh://git@github.com/\n'
+                    '[http]\n'
+                    '\tversion = HTTP/1.1\n'
+                    '\tpostBuffer = 524288000\n'
+                )
         sock=temp+"/bridge"
         bridge_token=secrets.token_hex(24)
         peer_on=(not info) and peer.enabled(BASE)
