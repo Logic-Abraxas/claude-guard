@@ -2,6 +2,32 @@
 
 面向 **WSL2 Ubuntu** 环境的 **Claude Code CLI 全链路网络隔离、区域对齐与实时合规门禁系统**（Fail-Closed 设计：任意核心条件不满足即自动阻断发消息与模型 API 出站，杜绝裸连与泄漏）。
 
+<p align="center">
+  <img src="assets/claude-ojousama-ban.png" width="380" alt="Claude大小姐-封号信" />
+</p>
+<p align="center">
+  <em>为了尽量少收到大小姐的这封信，于是有了这个项目。</em>
+</p>
+
+---
+
+## 实机运行效果演示
+
+### 1. 正常放行状态栏（`允许放行 13/13`）
+全部 13 项检查通过时，底部状态栏常驻绿灯展示当前代理策略、美国出口、DNS 出口、WebRTC `0/0` 与 UDP 封锁状态：
+
+![允许放行 13/13](assets/demo-pass-13-13.jpg)
+
+### 2. 环境异常实时标红告警（`不符合 12/13`）
+一旦运行中途代理策略、TUN 网卡、路由或出口出现异常，状态栏自动实时转红并提示异常项：
+
+![不符合 12/13 实时标红](assets/demo-warn-12-13.jpg)
+
+### 3. 发消息前硬门禁自动拦截（Fail-Closed）
+异常状态下尝试发送消息，`UserPromptSubmit` Hook（`/opt/guard/gate-client submit`）会直接阻断发送并输出精确失败原因，确保零裸连流量发出：
+
+![UserPromptSubmit 硬门禁拦截](assets/demo-hook-block.jpg)
+
 ---
 
 ## 核心防护能力
@@ -62,7 +88,8 @@
 
 ```text
 claude-wsl-guard/
-├── README.md                          # 本文档（含手动安装与 AI Agent 安装提示词）
+├── README.md                          # 本文档（含实机演示、手动安装与 AI Agent 安装提示词）
+├── assets/                            # README 展示用梗图与实机运行截图
 ├── install.sh                         # 一键安装脚本（自动适配用户名/UID/真实 claude 路径）
 ├── uninstall.sh                       # 完整卸载与规则清理脚本
 ├── guard/                             # 安装至 /usr/local/lib/claude-dns-guard/
