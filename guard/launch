@@ -7,4 +7,4 @@ if [[ "$current" != "$path/"* ]] || ! cmp -s /run/claude-dns-guard/inode <(stat 
   echo 'Claude DNS guard is unavailable; launch blocked.' >&2
   exit 1
 fi
-exec /usr/bin/python3 -I "$base/project/outer.py" "$@"
+exec -a claude /usr/bin/python3 -I "$base/project/outer.py" "$@"
