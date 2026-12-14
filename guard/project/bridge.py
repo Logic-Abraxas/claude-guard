@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import re
 
 _live=set()
@@ -10,12 +11,19 @@ async def pipe(reader, writer):
     if writer.can_write_eof():
         writer.write_eof()
 
-async def bridge(reader, writer, *, host_side, snapshot=None, authorize=None, connect_proxy=asyncio.open_connection, peer_handler=None):
+async def bridge(reader, writer, *, host_side, snapshot=None, authorize=None, connect_proxy=asyncio.open_connection, peer_handler=None, bridge_token=None):
     current=asyncio.current_task()
     _live.add(current)
     upstream = None
     try:
         if host_side:
+            if bridge_token:
+                auth_line = await asyncio.wait_for(reader.readuntil(b"\r\n"), 5)
+                expected = f"GUARD AUTH {bridge_token}\r\n".encode("ascii")
+                if not hmac.compare_digest(auth_line, expected):
+                    writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    await writer.drain()
+                    return
             header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 12)
             if header==b"GUARD PEER\r\n\r\n":
                 if peer_handler:
@@ -71,6 +79,8 @@ async def bridge(reader, writer, *, host_side, snapshot=None, authorize=None, co
                 await writer.drain()
                 return
             other, upstream = await asyncio.open_unix_connection("/run/claude-bridge")
+            if bridge_token:
+                upstream.write(f"GUARD AUTH {bridge_token}\r\n".encode("ascii"))
             upstream.write(header)
         pumps=[asyncio.create_task(pipe(reader, upstream)), asyncio.create_task(pipe(other, writer))]
         try:

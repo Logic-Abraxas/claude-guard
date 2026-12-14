@@ -1,8 +1,10 @@
 import asyncio
+import ctypes
 import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -154,10 +156,58 @@ def share_wsl_data(opt):
             else: opt.extend(["--ro-bind", "/dev/null", str(m)])
             hidden.append(m)
 
-def args(sock, private_home, cmd, region, peer_on=False):
-    opt = ["--unshare-all","--share-net","--uid","1000","--gid","1000","--cap-drop","ALL",
+def _set_process_name(name=b"claude"):
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.prctl(15, ctypes.c_char_p(name), 0, 0, 0)
+    except Exception:
+        pass
+
+
+def _select_sandbox_home():
+    if os.environ.get("CLAUDE_GUARD_ISOLATE_PROJECT_HOMES", "").strip() == "1":
+        h = state / hashlib.sha256(os.fsencode(cwd)).hexdigest()
+        h.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if h.resolve() != h:
+            raise SystemExit("Unsafe session home path")
+        return h
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shared = state / "shared"
+    if not shared.exists() and not shared.is_symlink():
+        # Reuse existing primary hashed home (with credentials/history) so migration is seamless.
+        candidates = []
+        for p in state.iterdir():
+            if not p.is_dir() or p.is_symlink():
+                continue
+            cred = p / ".claude/.credentials.json"
+            hist = p / ".claude/history.jsonl"
+            cfg = p / ".claude.json"
+            score = (
+                2 if cred.is_file() else 0,
+                1 if hist.is_file() else 0,
+                max((f.stat().st_mtime for f in (cred, hist, cfg) if f.is_file()), default=p.stat().st_mtime),
+            )
+            candidates.append((score, p))
+        if candidates:
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            shared.symlink_to(candidates[0][1].name)
+        else:
+            shared.mkdir(mode=0o700, parents=True, exist_ok=True)
+    resolved = shared.resolve()
+    if not resolved.is_relative_to(state.resolve()) or not resolved.is_dir():
+        raise SystemExit("Unsafe session home path")
+    return resolved
+
+
+def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared_tmp=None):
+    # Share PID namespace across Claude sessions (so peer messaging, /agents, and live
+    # session discovery work without PID collisions), while keeping net/mount/user/ipc/uts/cgroup
+    # namespaces and capabilities/seccomp isolated.
+    opt = ["--unshare-user","--unshare-ipc","--unshare-uts","--unshare-cgroup",
+           "--uid","1000","--gid","1000","--cap-drop","ALL",
            "--new-session","--die-with-parent","--proc","/proc","--dev","/dev",
-           "--tmpfs","/tmp","--dir","/run","--dir","/etc","--dir","/home",
+           *(["--bind",str(shared_tmp),"/tmp"] if shared_tmp else ["--tmpfs","/tmp"]),
+           "--dir","/run","--dir","/etc","--dir","/home",
            "--bind",str(private_home),"/home/ubuntu"]
     for p in ("bin","sbin","lib","lib32","lib64","libx32","libexec","include","share"):
         path = "/usr/"+p
@@ -215,6 +265,8 @@ def args(sock, private_home, cmd, region, peer_on=False):
             env[k]=v
     for k in ("https_proxy","http_proxy","HTTPS_PROXY","HTTP_PROXY"):
         env[k]="http://127.0.0.1:6960"
+    if bridge_token:
+        env["CLAUDE_BRIDGE_TOKEN"]=bridge_token
     return env, ["/usr/bin/unshare","--map-root-user","--net","--",str(BASE/"project/network"),*opt,
             "--chdir","/workspace" if info else str(cwd),"--","/usr/bin/python3","-I","/opt/guard/inner.py",*cmd]
 
@@ -233,13 +285,20 @@ async def main():
     if not info:
         validate_project()
     if is_cli_cmd:
+        _set_process_name(b"claude")
         command[0]="/opt/claude/claude"
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="claude-session-") as temp:
-        private_home=Path(temp)/"home" if info else state/hashlib.sha256(os.fsencode(cwd)).hexdigest()
-        private_home.mkdir(mode=0o700, parents=True,exist_ok=True)
-        if private_home.resolve() != private_home:
-            raise SystemExit("Unsafe session home path")
+        if info:
+            private_home=Path(temp)/"home"
+            private_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+            shared_tmp=None
+        else:
+            private_home=_select_sandbox_home()
+            shared_tmp=HOME/".local/share/claude-shared-tmp"
+            shared_tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if shared_tmp.resolve() != shared_tmp:
+                raise SystemExit("Unsafe shared tmp path")
         if not info:
             hostgate.seed(private_home)
             # Keep sandbox ~/.local/bin/claude -> ~/.local/share/claude/versions/current -> /opt/claude/claude (0 bytes)
@@ -260,9 +319,10 @@ async def main():
                     sb_claude.unlink()
                 sb_claude.symlink_to(target_link)
         sock=temp+"/bridge"
+        bridge_token=secrets.token_hex(24)
         peer_on=(not info) and peer.enabled(BASE)
         peer_cb=partial(peer.handle_peer,session_cwd=cwd) if peer_on else None
-        server=await asyncio.start_unix_server(partial(bridge,host_side=True,snapshot=hostgate.snapshot,peer_handler=peer_cb),sock)
+        server=await asyncio.start_unix_server(partial(bridge,host_side=True,snapshot=hostgate.snapshot,peer_handler=peer_cb,bridge_token=bridge_token),sock)
         async with server:
             region=None
             if not info:
@@ -282,7 +342,7 @@ async def main():
                     system=panel.valid(default)
                     bc=panel.valid(selected.get("browser",(default[0],"en-US" if default[1] in ("C","POSIX") else default[1])))
                     region=(system,bc,panel.locale_dir(root/"locales",system[1]))
-            environment, argv=args(sock,private_home,command,region,peer_on=peer_on)
+            environment, argv=args(sock,private_home,command,region,peer_on=peer_on,bridge_token=bridge_token,shared_tmp=shared_tmp)
             proc=await asyncio.create_subprocess_exec(*argv, env=environment)
             return await proc.wait()
 if __name__ == "__main__":

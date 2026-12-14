@@ -30,9 +30,12 @@ def restrict_payload():
         if nr < 0 or lib.seccomp_rule_add_array(policy, 0x50000 | errno.EPERM, nr,
                     int(condition is not None), ctypes.byref(condition) if condition is not None else None):
             raise RuntimeError("seccomp: " + name)
-    # AF_INET is the only socket family used for network connections. Local
-    # socketpair IPC remains available. Do not allow alternate async socket APIs.
-    deny("socket", Arg(0, 1, socket.AF_INET, 0))
+    # Allow only AF_UNIX (1, for Claude peer messaging / multi-session IPC) and
+    # AF_INET (2, for local proxy loopback). Block AF_UNSPEC (0) and everything > 2
+    # (AF_INET6=10, AF_NETLINK=16, AF_PACKET=17, etc.). Direct access to /run/claude-bridge
+    # is prevented cryptographically via per-session GUARD AUTH token held only by inner.py.
+    deny("socket", Arg(0, 4, 0, 0))
+    deny("socket", Arg(0, 6, 2, 0))
     deny("socketpair", Arg(0, 1, socket.AF_UNIX, 0))
     # Only connected local stream pairs are needed for child-process IPC.
     for kind in (socket.SOCK_DGRAM, socket.SOCK_SEQPACKET, socket.SOCK_RAW, socket.SOCK_RDM):
@@ -142,10 +145,13 @@ async def main():
         elif age>300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
             monitor.refresh=asyncio.create_task(monitor.check(fast=True))
         return not any(monitor.items)
+    bridge_token = os.environ.pop("CLAUDE_BRIDGE_TOKEN", "")
     async def peer_relay(reader, writer):
         upstream = None
         try:
             other, upstream = await asyncio.open_unix_connection("/run/claude-bridge")
+            if bridge_token:
+                upstream.write(f"GUARD AUTH {bridge_token}\r\n".encode("ascii"))
             upstream.write(b"GUARD PEER\r\n\r\n")
             await upstream.drain()
             pumps = [asyncio.create_task(pipe(reader, upstream)), asyncio.create_task(pipe(other, writer))]
@@ -164,7 +170,7 @@ async def main():
     monitor_server=await asyncio.start_server(monitor.handle,"127.0.0.1",PORT)
     broker=await start() if os.getenv("SESSION_BROWSER_TZ") and os.path.exists("/opt/google/chrome/chrome") else None
     peer_server=await asyncio.start_server(peer_relay,"127.0.0.1",18208) if (os.path.exists("/opt/claude/codex") or os.path.exists("/opt/claude/agy")) else None
-    listener = await asyncio.start_server(partial(bridge, host_side=False,authorize=authorize), "127.0.0.1", 6960)
+    listener = await asyncio.start_server(partial(bridge, host_side=False,authorize=authorize,bridge_token=bridge_token), "127.0.0.1", 6960)
     dns = await asyncio.create_subprocess_exec("/usr/bin/python3", "-I", "/opt/guard/resolver.py", env={**os.environ, "CLAUDE_DOH_PROXY_PORT": "6960"})
     try:
         for _ in range(100):
