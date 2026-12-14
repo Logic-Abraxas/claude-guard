@@ -261,15 +261,9 @@ UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, �
 claude update
 ```
 
-实测输出示例：
+实测效果：
 
-```text
-$ claude update
-正在通过守卫代理 (http://127.0.0.1:10808) 升级 @anthropic-ai/claude-code ...
-
-changed 2 packages in 25s
-升级完成 (v2.1.346)，已自动重新锁定 ~/.npm-global/bin/claude -> /usr/local/lib/claude-dns-guard/entry。
-```
+![claude update 守卫代理安全升级](assets/demo-claude-update.png)
 
 ### 升级过程做了什么？
 1. **升级前先校验代理策略（Fail-Closed）**：先确认 `v2rayN` 端口、TUN 与全局路由全部正常，不满足则直接阻断升级，绝不裸连。
