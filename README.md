@@ -248,8 +248,36 @@ UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, �
      - `claude --version`
      - `claude --session-check`
      - `readlink -f /etc/localtime && cat /etc/default/locale`
-   - 确认系统时区/语言、无头浏览器时区/语言与当前美国出口 IP 三端完全一致，WebRTC ICE 零泄露，DNS 递归出口归属为 `US`，且最终输出 **`允许放行 12/12`**。若有任何一项未通过，请结合失败原因帮我逐项定位并修复，直到达到 `12/12`。
+   - 确认系统时区/语言、无头浏览器时区/语言与当前美国出口 IP 三端完全一致，WebRTC ICE 零泄露，DNS 递归出口归属为 `US`，且最终输出 **`允许放行 13/13`**。若有任何一项未通过，请结合失败原因帮我逐项定位并修复，直到达到 `13/13`。
 ````
+
+---
+
+## 安全快捷升级 Claude Code CLI
+
+守卫默认在沙箱内设置 `DISABLE_AUTOUPDATER=1`（避免沙箱反复后台下载 500MB+ 无法被执行的原生副本），并接管了 `claude update` 命令，让你**一条命令、免 `sudo`、全链路走代理**安全升级到最新版本：
+
+```bash
+claude update
+```
+
+实测输出示例：
+
+```text
+$ claude update
+正在通过守卫代理 (http://127.0.0.1:10808) 升级 @anthropic-ai/claude-code ...
+
+changed 2 packages in 25s
+升级完成 (v2.1.346)，已自动重新锁定 ~/.npm-global/bin/claude -> /usr/local/lib/claude-dns-guard/entry。
+```
+
+### 升级过程做了什么？
+1. **升级前先校验代理策略（Fail-Closed）**：先确认 `v2rayN` 端口、TUN 与全局路由全部正常，不满足则直接阻断升级，绝不裸连。
+2. **经守卫代理自动安装最新版**：在 `claudedns.slice` 保护下自动执行 `npm install -g @anthropic-ai/claude-code@latest`。
+3. **免 `sudo` 自动重新锁定入口**：`npm` 升级后会重置 `~/.npm-global/bin/claude` 软链，守卫会在升级结束瞬间自动把它重新锁回 `/usr/local/lib/claude-dns-guard/entry`（因该软链归当前用户所有，无需再次运行 `sudo ./install.sh`）。
+4. **手动 `npm` 升级也具备自愈能力**：即使你手动执行了 `npm install -g @anthropic-ai/claude-code`，下一次任意运行 `claude`（哪怕 `claude --version`）时，`outer.py` 也会自动免 `sudo` 重新锁定 `~/.npm-global/bin/claude`。
+
+> 升级完成后重开一个 `claude` 会话即可使用新版本（可顺手运行 `claude --version` 确认）。
 
 ---
 
