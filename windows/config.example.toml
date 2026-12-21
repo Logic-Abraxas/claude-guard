@@ -1,0 +1,32 @@
+# Claude Windows Guard configuration template
+# Copy to %LOCALAPPDATA%\ClaudeWindowsGuard\config.toml (user override)
+# or C:\ProgramData\ClaudeWindowsGuard\config.toml (system default).
+
+[proxy]
+# Enforce v2rayN (port 10808 + TUN enabled & connected + Global routing).
+# Set to false (or env CLAUDE_GUARD_ALLOW_OTHER_PROXY=1) to allow other local proxies (Clash/Mihomo/system proxy).
+strict_v2rayn = true
+v2rayn_port = 10808
+# Optional explicit v2rayN directory (leave empty for automatic discovery)
+v2rayn_dir = ""
+# Local guard proxy / monitor / DoH resolver endpoints
+guard_proxy_port = 18960
+gate_port = 18411
+doh_address = "127.0.0.1"
+doh_port = 18053
+
+[region]
+# Required exit IP country code (ISO 3166-1 alpha-2)
+expected_country = "US"
+# Automatically run `tzutil /s` when Windows timezone differs from exit IP timezone
+auto_sync_timezone = false
+# Maximum allowed UTC clock skew against remote HTTP Date header (seconds)
+max_clock_skew_sec = 60
+
+[security]
+# Block third-party / relay ANTHROPIC_BASE_URL overrides (enforce official Anthropic API)
+require_official_api = true
+# Reject --bare so UserPromptSubmit hooks cannot be bypassed
+block_bare_flag = true
+# Require active Windows Defender Firewall + verified outbound block rules on claude.exe and guard-probe.exe
+require_firewall = true

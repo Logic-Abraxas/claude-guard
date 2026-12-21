@@ -1,0 +1,105 @@
+# Claude Windows Guard
+
+面向 **Windows 10 / 11 原生环境** 的 **Claude Code CLI 全链路网络隔离、防火墙内核锁死、区域对齐与 13 项实时合规门禁系统**（Fail-Closed 设计：与 WSL2/Ubuntu 侧共用同一套 13 项合规模型，任意核心条件不满足即直接阻断启动、阻断发消息与阻断模型 API 出站，杜绝裸连与泄漏）。
+
+---
+
+## 核心防护架构（Windows 原生内核级 Fail-Closed）
+
+1. **Windows Defender Firewall (WFP) 进程级出站封锁**
+   * 安装器在独立分组 `Claude Windows Guard` 下为真实 `claude.exe`（及实测探针 `guard-probe.exe`）写入精准出站阻断规则（永不清空或修改你的其他防火墙规则）：
+     * **IPv4 非回环全阻断**（`0.0.0.0-127.0.0.0`、`127.0.0.2-255.255.255.255`，`Protocol=Any`）：从 Windows 内核 WFP 层面封死直连 HTTPS、明文 DNS（`53`）、DoT（`853`）、公网 UDP（NTP `123` / STUN `3478` / `19302` / QUIC）、内网 RFC1918 与云元数据（`169.254.169.254`）；
+     * **IPv6 全阻断**（`::/1` + `8000::/1`，`Protocol=Any`）：彻底封死 100% IPv6 TCP/UDP/DNS 流量；
+     * **回环纵深防御规则**：写入 `127.0.0.1` 常见代理/DNS 端口阻断规则（注：Windows Defender Firewall 的 `mpssvc` 服务按系统设计豁免回环接口，实际由启动器强制注入 `HTTP_PROXY=127.0.0.1:18960` + 官方托管 `UserPromptSubmit` 硬门禁 + 外部全阻断形成闭环）；
+     * 即使有人直接双击或按绝对路径运行裸 `claude.exe`，也会被 Windows 内核直接阻断所有外部 TCP/UDP/IPv6/DNS 出站连接，同时触发 `managed-settings.json` 硬门禁拦截消息发送。
+2. **三层硬门禁（启动前阻断 + 发消息阻断 + 代理热路径阻断）**
+   * **启动前硬闸门**：将 `C:\ProgramData\ClaudeWindowsGuard\bin`（原生编译的 `claude.exe` / `claude-guard.exe` shim，NTFS ACL 仅管理员可写）置于用户 `PATH` 最前。每次启动先核验 `BFE`/`mpssvc` 防火墙服务与规则绑定，再跑完 13 项全检，任意异常直接拒绝拉起 `claude.exe`。
+   * **官方企业托管策略（不可绕过）**：安装至官方 Windows 托管路径 `C:\Program Files\ClaudeCode\managed-settings.json`（管理员只读 ACL）：
+     * `statusLine` 每 30 秒通过原生 `<15ms` 的 `gate-client.exe status` 刷新底部状态栏（`允许放行 13/13 | v2rayN TUN·全局 | US <IP> | DNS:US | WebRTC:0/0 | UDP:封锁`）；
+     * `UserPromptSubmit` Hook（`onFailure: "block"`）每次发送消息前强制调用 `gate-client.exe submit`，守卫后台异常或任意合规项失效立即阻断发送；
+     * 入口强制禁止 `--bare` 绕过安全钩子，并默认校验仅允许官方 Anthropic API（阻断非官方中转 `ANTHROPIC_BASE_URL`）。
+   * **本地授权 HTTPS 代理网关 + 加密 DoH 解析器**：
+     * 单例后台守护服务（支持多终端并行开多个 `claude` 会话）监听 `127.0.0.1:18960`（HTTPS `CONNECT` 代理）、`127.0.0.1:18053`（本地加密 DoH 解析器，避开 `sing-box StrictRoute` 与系统 `Dnscache` 的 53 端口冲突，经 `cloudflare-dns.com` 解析）与 `127.0.0.1:18411`（13 项门禁 RPC）；
+     * 仅允许 `CONNECT <公网域名>:443`，拒绝纯 IP、非 443 端口、`.localhost`/`.local`/`.internal`、本机网段与 `169.254.169.254`；每次外部出站执行 `<1ms` 热路径 `authorize()`，异常立即返回 `403 Guard blocked`，上游故障绝不回退直连（`outage_check()` 实测验证）。
+3. **强制 v2rayN（TUN + 全局）校验与多代理配置扩展**
+   * 默认严格锁定 `v2rayN`（本地端口监听 + `TunModeItem.EnableTun=true` + Windows `singbox_tun` 已连接 + `guiNDB.db` 当前路由为 `全局/Global`，兼容 `v2rayN 7.25+` 的 `IsActive` 存储格式）；
+   * 支持通过 `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` 或 `CLAUDE_GUARD_ALLOW_OTHER_PROXY=1` 放开其他本地代理（如 Clash/Mihomo/系统代理）。
+4. **Windows 时区/语言对齐、无头 Chrome WebRTC 防泄露与 DNS 出口归属核验**
+   * 通过无头 Chrome/Edge（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--enforce-webrtc-ip-permission-check`、`--proxy-server=http://127.0.0.1:18960`）实测 JS 时区、`navigator.language`/`languages`、定位权限 `denied`、WebRTC ICE `srflx=0` & `non_loopback=0` 以及宿主/终端/浏览器三端美国出口 IP 一致性；
+   * 通过 `127.0.0.1:18053` 查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口与代理出口归属地均为 `US`；
+   * 使用 Windows `Job Object`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）托管子进程生命周期。
+
+---
+
+## 前置条件
+
+1. **Windows 10 (1809+) / Windows 11**（内置 `.NET Framework 4.x csc.exe`）
+2. **官方原生 Claude Code CLI**（在 PowerShell 中按官方文档安装）：
+   ```powershell
+   irm https://claude.ai/install.ps1 | iex
+   ```
+3. **Python 3.9+**（仅使用 Python 标准库，零第三方 `pip` 依赖）
+4. **Google Chrome**（或系统自带 Microsoft Edge，用于浏览器时区/语言/WebRTC/出口一致性校验）
+5. **v2rayN（开启 TUN 模式与全局路由，美国出口节点）**（或通过 `config.toml` 配置其他代理）
+
+---
+
+## 安装与验收
+
+### 1. 以管理员身份运行安装脚本
+
+在 **管理员 PowerShell** 中进入仓库 `windows/` 目录执行：
+
+```powershell
+cd C:\Users\<你的用户名>\claude-wsl-guard\windows
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+> 常用可选参数：
+> * `-ClaudeBin <path>`：显式指定真实 `claude.exe` 路径（默认自动探测 `%USERPROFILE%\.local\bin\claude.exe`）
+> * `-PythonExe <path>`：显式指定 Python 路径
+> * `-UpstreamPort <port>`：上游代理端口（默认 `10808`）
+> * `-SkipTask`：不注册开机登录自启计划任务（守卫后台仍会在首次运行 `claude` 时按需拉起）
+
+### 2. 打开新终端执行 13 项实机验收
+
+```powershell
+where.exe claude
+# 第一行应为：C:\ProgramData\ClaudeWindowsGuard\bin\claude.exe
+
+claude --version
+claude --session-check
+claude-guard doctor
+```
+
+### 3. 运行全量防火墙与断线保护实机测试
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\verify-firewall.ps1
+```
+
+---
+
+## 常用运维命令（`claude-guard`）
+
+```powershell
+claude-guard status            # 查看 13/13 状态摘要
+claude-guard check             # 运行完整 13 项合规检测并打印详细报告
+claude-guard doctor            # 诊断真实 claude.exe、防火墙规则、managed-settings 与 v2rayN
+claude-guard firewall status   # 查看防火墙服务、配置文件与规则绑定
+claude-guard daemon start|stop|status
+claude-guard sync-tz           # 将 Windows 系统时区同步至当前美国出口 IP 时区
+claude update                  # 校验代理与 US 出口后安全升级官方 Claude Code CLI
+```
+
+---
+
+## 卸载方式
+
+在 **管理员 PowerShell** 中执行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
+```
+
+卸载脚本仅精准移除 `Claude Windows Guard` 防火墙规则组、计划任务、PATH 前置项、托管策略与 `C:\ProgramData\ClaudeWindowsGuard`，不影响你的其他防火墙规则、官方 `claude.exe` 或 `%USERPROFILE%\.claude` 数据。

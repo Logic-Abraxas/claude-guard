@@ -1,0 +1,21 @@
+{
+  "statusLine": {
+    "type": "command",
+    "command": "C:/ProgramData/ClaudeWindowsGuard/bin/gate-client.exe status",
+    "refreshInterval": 30
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:/ProgramData/ClaudeWindowsGuard/bin/gate-client.exe submit",
+            "timeout": 45,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  }
+}
