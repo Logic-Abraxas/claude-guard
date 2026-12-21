@@ -183,6 +183,8 @@ echo "==> Installing guard files to $INSTALL_BASE..."
 install -d -m 0755 -o root -g root "$INSTALL_BASE" "$INSTALL_BASE/project"
 
 cp -f \
+  "$REPO_DIR/VERSION" \
+  "$REPO_DIR/guard/claude-guard" \
   "$REPO_DIR/guard/entry" \
   "$REPO_DIR/guard/launch" \
   "$REPO_DIR/guard/rules" \
@@ -199,6 +201,7 @@ cp -f \
   "$REPO_DIR/guard/project/browser.py" \
   "$REPO_DIR/guard/project/chrome-policy.json" \
   "$REPO_DIR/guard/project/claude-browser" \
+  "$REPO_DIR/guard/project/config.py" \
   "$REPO_DIR/guard/project/distro-region" \
   "$REPO_DIR/guard/project/fonts.conf" \
   "$REPO_DIR/guard/project/gate-client" \
@@ -218,10 +221,18 @@ cp -f \
   "$REPO_DIR/guard/project/routing.py" \
   "$INSTALL_BASE/project/"
 
+# Install system config template to /etc/claude-guard/config.toml (preserve existing config on upgrade)
+install -d -m 0755 -o root -g root /etc/claude-guard
+if [[ ! -f /etc/claude-guard/config.toml ]]; then
+  install -m 0644 -o root -g root "$REPO_DIR/system/config.example.toml" /etc/claude-guard/config.toml
+fi
+
 if [[ "$PEER_CLI_MODE" == "enable" ]]; then
   printf '{"enabled": true}\n' > "$INSTALL_BASE/project/peer-cli.json"
+  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; config.set_config_value("sandbox", "peer_cli", "true", system=True)' "$INSTALL_BASE/project" || true
 elif [[ "$PEER_CLI_MODE" == "disable" ]]; then
   printf '{"enabled": false}\n' > "$INSTALL_BASE/project/peer-cli.json"
+  python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; config.set_config_value("sandbox", "peer_cli", "false", system=True)' "$INSTALL_BASE/project" || true
 fi
 
 # Build pre-warmed Latin-only fontconfig cache for fast, zero-CJK headless Chrome startups
@@ -278,6 +289,7 @@ chown -R root:root "$INSTALL_BASE"
 find "$INSTALL_BASE" -type d -exec chmod 0755 {} +
 find "$INSTALL_BASE" -type f -exec chmod 0644 {} +
 chmod 0755 \
+  "$INSTALL_BASE/claude-guard" \
   "$INSTALL_BASE/entry" \
   "$INSTALL_BASE/launch" \
   "$INSTALL_BASE/rules" \
@@ -286,7 +298,8 @@ chmod 0755 \
   "$INSTALL_BASE/project/gate-client" \
   "$INSTALL_BASE/project/network" \
   "$INSTALL_BASE/project/peer-cli"
-/usr/bin/python3 -I -m py_compile "$INSTALL_BASE/resolver.py" "$INSTALL_BASE/project/"*.py >/dev/null 2>&1 || true
+ln -sfn "$INSTALL_BASE/claude-guard" /usr/local/bin/claude-guard
+/usr/bin/python3 -I -m py_compile "$INSTALL_BASE/resolver.py" "$INSTALL_BASE/claude-guard" "$INSTALL_BASE/project/"*.py >/dev/null 2>&1 || true
 
 # 5. Install systemd units, profile.d script, and sudoers whitelist
 echo "==> Installing systemd units, profile.d locale hook, and sudoers whitelist..."

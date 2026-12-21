@@ -5,3 +5,6 @@ __pycache__/
 .DS_Store
 revision-*/
 pre-*/
+dist/
+apt-site/
+*.deb

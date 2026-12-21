@@ -286,6 +286,105 @@ def load_config() -> dict[str, dict[str, Any]]:
     return cfg
 
 
+def guard_version() -> str:
+    candidates = [
+        Path(__file__).resolve().parent.parent / "VERSION",
+        Path(__file__).resolve().parent.parent.parent / "VERSION",
+        INSTALL_BASE / "VERSION",
+    ]
+    for p in candidates:
+        if p.is_file():
+            try:
+                v = p.read_text(encoding="utf-8").strip()
+                if v:
+                    return v
+            except OSError:
+                continue
+    return "1.0.0"
+
+
+def format_toml_value(val: Any) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, list):
+        return "[" + ", ".join(format_toml_value(x) for x in val) + "]"
+    escaped = str(val).replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def dump_toml(cfg: dict[str, dict[str, Any]]) -> str:
+    lines: list[str] = []
+    for sec, values in cfg.items():
+        if not isinstance(values, dict) or not values:
+            continue
+        lines.append(f"[{sec}]")
+        for k, v in values.items():
+            lines.append(f"{k} = {format_toml_value(v)}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def coerce_setting(section: str, key: str, raw_value: str) -> Any:
+    if section not in DEFAULT_CONFIG or key not in DEFAULT_CONFIG[section]:
+        raise KeyError(f"Unknown config key: {section}.{key}")
+    default_val = DEFAULT_CONFIG[section][key]
+    if isinstance(default_val, bool):
+        low = raw_value.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off"):
+            return False
+        raise ValueError(f"{section}.{key} expects boolean (true/false)")
+    if isinstance(default_val, int):
+        val = int(raw_value.strip())
+        if "port" in key and not (1 <= val <= 65535):
+            raise ValueError(f"{section}.{key} must be between 1 and 65535")
+        if val < 0:
+            raise ValueError(f"{section}.{key} must be >= 0")
+        return val
+    val_str = raw_value.strip()
+    if section == "region" and key == "expected_country":
+        val_str = val_str.upper()
+        if not re.fullmatch(r"[A-Z]{2}", val_str):
+            raise ValueError("region.expected_country must be a 2-letter ISO country code (e.g. US, GB, JP)")
+    return val_str
+
+
+def set_config_value(
+    section: str,
+    key: str,
+    raw_value: str,
+    *,
+    system: bool = False,
+    target_path: Path | None = None,
+) -> tuple[Path, Any]:
+    val = coerce_setting(section, key, raw_value)
+    if not system:
+        allowed = _USER_OVERRIDABLE_KEYS.get(section, frozenset())
+        if key not in allowed:
+            raise PermissionError(
+                f"{section}.{key} is an Admin-protected policy setting; run as Administrator with --system"
+            )
+    path = target_path if target_path is not None else ((INSTALL_BASE / "config.toml") if system else (user_state_dir() / "config.toml"))
+    current: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            parsed = parse_simple_toml(path.read_text(encoding="utf-8-sig"))
+            if isinstance(parsed, dict):
+                current = parsed
+        except OSError:
+            pass
+    current.setdefault(section, {})
+    if not isinstance(current[section], dict):
+        current[section] = {}
+    current[section][key] = val
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dump_toml(current), encoding="utf-8")
+    return path, val
+
+
 def load_install_meta() -> dict[str, Any]:
     meta_path = INSTALL_BASE / "install-meta.json"
     if meta_path.is_file():

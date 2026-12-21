@@ -154,6 +154,17 @@ Copy-Item -Path (Join-Path $RepoWinDir "run_daemon.py") -Destination (Join-Path 
 Copy-Item -Path (Join-Path $RepoWinDir "run_measure.py") -Destination (Join-Path $InstallBase "run_measure.py") -Force
 Copy-Item -Path (Join-Path $RepoWinDir "firewall.ps1") -Destination (Join-Path $InstallBase "firewall.ps1") -Force
 Copy-Item -Path (Join-Path $RepoWinDir "config.example.toml") -Destination (Join-Path $InstallBase "config.example.toml") -Force
+$verFile = Join-Path $RepoWinDir "VERSION"
+if (-not (Test-Path -LiteralPath $verFile)) {
+    $verFile = Join-Path (Split-Path -Parent $RepoWinDir) "VERSION"
+}
+$guardVersion = "1.0.0"
+if (Test-Path -LiteralPath $verFile) {
+    $guardVersion = (Get-Content -LiteralPath $verFile -Raw).Trim()
+    Copy-Item -LiteralPath $verFile -Destination (Join-Path $InstallBase "VERSION") -Force
+} else {
+    [System.IO.File]::WriteAllText((Join-Path $InstallBase "VERSION"), "$guardVersion`n", (New-Object System.Text.UTF8Encoding($false)))
+}
 $sysConfigPath = Join-Path $InstallBase "config.toml"
 if ($ForceConfig -or (-not (Test-Path -LiteralPath $sysConfigPath))) {
     $cfgRaw = Get-Content -LiteralPath (Join-Path $RepoWinDir "config.example.toml") -Raw
@@ -191,7 +202,7 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to compile guard-probe.exe" }
 
 # 3. Write install metadata
 $meta = [ordered]@{
-    version          = "0.2.0"
+    version          = $guardVersion
     installed_at     = (Get-Date).ToString("o")
     install_base     = $InstallBase
     real_claude_bin  = $realClaude

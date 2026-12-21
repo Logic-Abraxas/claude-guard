@@ -8,7 +8,7 @@ on:
 
 jobs:
   linux:
-    name: Linux / WSL2 Guard & Cross-Platform Tests
+    name: Linux / WSL2 Guard, .deb Package & Cross-Platform Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,19 +17,41 @@ jobs:
           python-version: "3.11"
       - name: Bash syntax check
         run: |
-          bash -n install.sh uninstall.sh guard/entry guard/launch guard/rules guard/project/network guard/project/distro-region windows/bin/claude
+          bash -n \
+            install.sh \
+            uninstall.sh \
+            guard/entry \
+            guard/launch \
+            guard/rules \
+            guard/project/network \
+            guard/project/distro-region \
+            windows/bin/claude \
+            packaging/deb/build-deb.sh
       - name: Python syntax check (Linux & Windows modules)
         run: |
-          python3 -m py_compile guard/resolver.py guard/project/*.py windows/guard/*.py windows/run_*.py tests/*.py windows/tests/*.py
+          python3 -m py_compile \
+            guard/resolver.py \
+            guard/claude-guard \
+            guard/project/*.py \
+            windows/guard/*.py \
+            windows/run_*.py \
+            tests/*.py \
+            windows/tests/*.py
       - name: Run Linux & cross-platform parity unit tests
         run: |
           python3 -m unittest discover -s tests -v
       - name: Run Windows offline unit tests on Linux
         run: |
           python3 -m unittest discover -s windows/tests -v
+      - name: Smoke-test Debian .deb package build
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          bash packaging/deb/build-deb.sh "$VER" dist
+          dpkg-deb --info "dist/claude-guard_${VER}_all.deb"
+          dpkg-deb --contents "dist/claude-guard_${VER}_all.deb"
 
   windows:
-    name: Windows Native Guard Build & Unit Tests
+    name: Windows Native Guard Build, Release Zip & Unit Tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,8 +77,10 @@ jobs:
             "windows/uninstall.ps1",
             "windows/firewall.ps1",
             "windows/verify-firewall.ps1",
+            "windows/bootstrap.ps1",
             "windows/bin/claude.ps1",
-            "windows/bin/claude-guard.ps1"
+            "windows/bin/claude-guard.ps1",
+            "packaging/windows/build-release.ps1"
           )
           $errs = 0
           foreach ($f in $files) {
@@ -71,3 +95,11 @@ jobs:
       - name: Run Windows Guard unit tests
         run: |
           python -m unittest discover -s windows/tests -v
+      - name: Smoke-test Windows release zip build
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -LiteralPath "VERSION" -Raw).Trim()
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-release.ps1 -Version $ver -OutDir dist
+          if (-not (Test-Path -LiteralPath "dist\claude-guard-windows-v$ver.zip")) {
+            throw "Expected Windows release zip not produced"
+          }

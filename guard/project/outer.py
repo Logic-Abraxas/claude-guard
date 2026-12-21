@@ -11,8 +11,10 @@ import sys
 import tempfile
 from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit
 sys.path.insert(0, "/usr/local/lib/claude-dns-guard/project")
 from bridge import bridge
+import config
 import panel
 import hostgate
 import peer
@@ -164,8 +166,10 @@ def _set_process_name(name=b"claude"):
         pass
 
 
-def _select_sandbox_home():
-    if os.environ.get("CLAUDE_GUARD_ISOLATE_PROJECT_HOMES", "").strip() == "1":
+def _select_sandbox_home(cfg=None):
+    if cfg is None:
+        cfg = config.load_config()
+    if not cfg["sandbox"].get("shared_home", True):
         h = state / hashlib.sha256(os.fsencode(cwd)).hexdigest()
         h.mkdir(mode=0o700, parents=True, exist_ok=True)
         if h.resolve() != h:
@@ -265,6 +269,9 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
             env[k]=v
     for k in ("https_proxy","http_proxy","HTTPS_PROXY","HTTP_PROXY"):
         env[k]="http://127.0.0.1:6960"
+    cfg_live = config.load_config()
+    if not cfg_live["sandbox"].get("font_isolation", True):
+        env["CLAUDE_GUARD_FONT_ISOLATION"]="0"
     if bridge_token:
         env["CLAUDE_BRIDGE_TOKEN"]=bridge_token
     return env, ["/usr/bin/unshare","--map-root-user","--net","--",str(BASE/"project/network"),*opt,
@@ -272,8 +279,9 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
 
 async def main():
     relock_npm_shim()
+    cfg = config.load_config()
     command=sys.argv[1:]
-    if "--bare" in command[1:]:
+    if cfg["security"].get("block_bare_flag", True) and "--bare" in command[1:]:
         raise SystemExit("此入口要求每条消息执行安全钩子，不支持 --bare。")
     is_cli_cmd = (
         command[0] in ("/opt/claude/claude", str(cli))
@@ -284,6 +292,18 @@ async def main():
         return handle_self_update()
     if not info:
         validate_project()
+        if cfg["security"].get("require_official_api", True):
+            prefs = HOME / ".claude/settings.json"
+            api_override = os.environ.get("ANTHROPIC_BASE_URL") or (
+                json.loads(prefs.read_text()).get("env", {}).get("ANTHROPIC_BASE_URL") if prefs.is_file() else ""
+            )
+            if api_override:
+                api_host = (urlsplit(api_override).hostname or "").lower()
+                if api_host not in config.OFFICIAL_ANTHROPIC_HOSTS:
+                    raise SystemExit(
+                        f"已阻断启动：检测到非官方 ANTHROPIC_BASE_URL ({api_override})。"
+                        "如需放行，请由管理员在 /etc/claude-guard/config.toml 中设置 [security] require_official_api = false。"
+                    )
     if is_cli_cmd:
         _set_process_name(b"claude")
         command[0]="/opt/claude/claude"
@@ -294,7 +314,7 @@ async def main():
             private_home.mkdir(mode=0o700, parents=True, exist_ok=True)
             shared_tmp=None
         else:
-            private_home=_select_sandbox_home()
+            private_home=_select_sandbox_home(cfg)
             shared_tmp=HOME/".local/share/claude-shared-tmp"
             shared_tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
             if shared_tmp.resolve() != shared_tmp:
@@ -328,6 +348,8 @@ async def main():
                     '[http]\n'
                     '\tversion = HTTP/1.1\n'
                     '\tpostBuffer = 524288000\n'
+                    '[credential "https://github.com"]\n'
+                    '\thelper = "!f() { [ \\"$1\\" = \\"get\\" ] && [ -n \\"$GITHUB_PERSONAL_ACCESS_TOKEN\\" ] && printf \'username=x-access-token\\\\npassword=%s\\\\n\' \\"$GITHUB_PERSONAL_ACCESS_TOKEN\\"; }; f"\n'
                 )
         sock=temp+"/bridge"
         bridge_token=secrets.token_hex(24)
@@ -345,6 +367,7 @@ async def main():
                 if is_cli:
                     region=await asyncio.to_thread(panel.show,cwd,api,interactive)
                     if command[1:]==["--session-check"]: command=["/opt/guard/gate-client","report"]
+                    elif command[1:]==["--session-check-json"]: command=["/opt/guard/gate-client","report-json"]
                 else:
                     default=panel.system_default()
                     root=HOME/".local/state/claude-session-regions"/private_home.name

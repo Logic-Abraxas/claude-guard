@@ -115,7 +115,8 @@ def cmd(zone, lang, url, offline=False, virtual_time_ms=None):
     fonts_conf = _GUARD_DIR / "fonts.conf"
     font_cache = _GUARD_DIR / "fontcache"
     latin_dirs = [sub for sub in ("/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/dejavu") if os.path.isdir(sub)]
-    if fonts_conf.is_file() and latin_dirs:
+    font_iso = os.environ.get("CLAUDE_GUARD_FONT_ISOLATION", "1").strip().lower() not in ("0", "false", "no", "off")
+    if font_iso and fonts_conf.is_file() and latin_dirs:
         a += ["--tmpfs", "/usr/share/fonts"]
         for sub in latin_dirs:
             a += ["--ro-bind", sub, sub]

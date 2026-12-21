@@ -1,6 +1,6 @@
 # Claude Guard — Windows 原生版
 
-> 返回项目总览与 WSL2 / Ubuntu 文档：[../README.md](../README.md)
+> 返回项目总览：[../README.md](../README.md) | [English Overview](../README.en.md) | [安全模型 (SECURITY.md)](../SECURITY.md)
 
 面向 **Windows 10 / 11 原生环境** 的 **Claude Code CLI 全链路网络隔离、防火墙内核锁死、区域对齐与 13 项实时合规门禁系统**（Fail-Closed 设计：与 WSL2/Ubuntu 侧共用同一套 13 项合规模型，任意核心条件不满足即直接阻断启动、阻断发消息与阻断模型 API 出站，杜绝裸连与泄漏）。
 
@@ -56,13 +56,25 @@
 
 ## 安装与验收
 
-### 1. 以管理员身份运行安装脚本
+### 方式 1（推荐）：一键远程引导安装（含 SHA-256 校验）
 
-在 **管理员 PowerShell** 中进入仓库 `windows/` 目录执行：
+在 **管理员 PowerShell** 中直接运行：
 
 ```powershell
-git clone https://github.com/Logic-Abraxas/claude-guard.git
-cd claude-guard\windows
+irm https://raw.githubusercontent.com/Logic-Abraxas/claude-wsl-guard/main/windows/bootstrap.ps1 | iex
+```
+
+脚本会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-wsl-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`。
+
+> 也支持直接下载 Release 中的 `claude-guard-windows-v*.zip` 离线解压安装，或使用 Scoop 清单 [`packaging/scoop/claude-guard.json`](../packaging/scoop/claude-guard.json)。
+
+### 方式 2：从源码克隆运行安装脚本
+
+在 **管理员 PowerShell** 中执行：
+
+```powershell
+git clone https://github.com/Logic-Abraxas/claude-wsl-guard.git
+cd claude-wsl-guard\windows
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -94,14 +106,27 @@ powershell -ExecutionPolicy Bypass -File .\verify-firewall.ps1
 ## 常用运维命令（`claude-guard`）
 
 ```powershell
-claude-guard status            # 查看 13/13 状态摘要
-claude-guard check             # 运行完整 13 项合规检测并打印详细报告
-claude-guard doctor            # 诊断真实 claude.exe、防火墙规则、managed-settings 与 v2rayN
-claude-guard firewall status   # 查看防火墙服务、配置文件与规则绑定
+claude-guard version                           # 查看守卫版本与平台
+claude-guard status [--json]                   # 查看 13/13 状态摘要（支持 JSON）
+claude-guard check [--json]                    # 运行完整 13 项合规检测并打印详细报告
+claude-guard doctor                            # 诊断真实 claude.exe、防火墙规则、managed-settings 与 v2rayN
+claude-guard config show [--json]              # 查看系统+用户合并后的生效配置
+claude-guard config path                       # 查看系统级与用户级 config.toml 路径
+claude-guard config get <section.key>          # 读取单个生效配置项
+claude-guard config set [--system] <k> <v>     # 修改用户偏好（安全项/端口须管理员加 --system）
+claude-guard firewall status                   # 查看防火墙服务、配置文件与规则绑定
 claude-guard daemon start|stop|status
-claude-guard sync-tz           # 将 Windows 系统时区同步至当前美国出口 IP 时区
-claude update                  # 校验代理与 US 出口后安全升级官方 Claude Code CLI
+claude-guard sync-tz                           # 将 Windows 系统时区同步至当前出口 IP 时区
+claude update                                  # 校验代理与出口后安全升级官方 Claude Code CLI
 ```
+
+### 切换多代理（Clash Verge / Mihomo / Sing-box）示例
+
+```powershell
+claude-guard config set proxy.strict_v2rayn false
+```
+
+完成后守卫会自动扫描系统代理及常见本地回环端口（`10808` / `6960` / `7897` / `7890`），其余 12 项 WFP 防火墙、DoH、WebRTC 与 SSRF 防护保持强制开启。
 
 ---
 

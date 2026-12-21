@@ -18,6 +18,12 @@ def enabled(base_dir):
         return True
     if env_val in ("0", "false", "no", "off"):
         return False
+    try:
+        import config
+        if config.load_config()["sandbox"].get("peer_cli"):
+            return True
+    except Exception:
+        pass
     cfg = Path(base_dir) / "project/peer-cli.json"
     if cfg.is_file():
         try:

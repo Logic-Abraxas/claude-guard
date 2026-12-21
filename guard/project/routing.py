@@ -19,6 +19,28 @@ V2RAYN_PORT = 10808
 STASHBOX_PORT = 6960
 PROXY = ("127.0.0.1", V2RAYN_PORT)
 STRICT_V2RAYN = os.environ.get("CLAUDE_GUARD_ALLOW_OTHER_PROXY", "") != "1"
+
+
+def _load_cfg():
+    try:
+        guard_dir = str(Path(__file__).resolve().parent)
+        if guard_dir not in sys.path:
+            sys.path.insert(0, guard_dir)
+        import config
+        return config.load_config()
+    except Exception:
+        return {
+            "proxy": {
+                "strict_v2rayn": os.environ.get("CLAUDE_GUARD_ALLOW_OTHER_PROXY", "") != "1",
+                "v2rayn_port": V2RAYN_PORT,
+                "v2rayn_dir": os.environ.get("CLAUDE_V2RAYN_DIR", "").strip(),
+                "fallback_ports": [V2RAYN_PORT, 7897, 7890, STASHBOX_PORT],
+            }
+        }
+
+
+def _strict_v2rayn():
+    return bool(_load_cfg()["proxy"].get("strict_v2rayn", True))
 _CACHE = {}
 _PROXY_CACHE = (0.0, None)
 _NETS_CACHE = (0.0, None)
@@ -128,6 +150,11 @@ def invalidate_proxy():
 
 def _find_v2rayn_dir():
     global _V2RAYN_DIR
+    cfg_dir = str(_load_cfg()["proxy"].get("v2rayn_dir") or "").strip()
+    if cfg_dir:
+        p = Path(cfg_dir)
+        if (p / "guiConfigs/guiNConfig.json").is_file():
+            return p
     if _V2RAYN_DIR is not None and (_V2RAYN_DIR / "guiConfigs/guiNConfig.json").is_file():
         return _V2RAYN_DIR
     env_dir = os.environ.get("CLAUDE_V2RAYN_DIR", "").strip()
@@ -189,11 +216,14 @@ def v2rayn_state(refresh=False):
 
 def _v2rayn_state_locked(now):
     global _V2RAYN_CACHE
+    cfg = _load_cfg()
+    strict = bool(cfg["proxy"].get("strict_v2rayn", True))
+    default_port = int(cfg["proxy"].get("v2rayn_port") or V2RAYN_PORT)
 
     info = {
-        "strict": STRICT_V2RAYN,
+        "strict": strict,
         "ok": False,
-        "port": V2RAYN_PORT,
+        "port": default_port,
         "port_open": False,
         "enable_tun": False,
         "tun_up": False,
@@ -202,7 +232,7 @@ def _v2rayn_state_locked(now):
         "is_global": False,
         "reason": "",
     }
-    if not STRICT_V2RAYN:
+    if not strict:
         info["ok"] = True
         _V2RAYN_CACHE = (now + 30.0, info)
         return info
@@ -275,7 +305,8 @@ def active_proxy(refresh=False):
     if not refresh and _PROXY_CACHE[1] is not None and now < _PROXY_CACHE[0]:
         return _PROXY_CACHE[1]
 
-    if STRICT_V2RAYN:
+    cfg = _load_cfg()
+    if bool(cfg["proxy"].get("strict_v2rayn", True)):
         st = v2rayn_state(refresh=refresh)
         cand = ("127.0.0.1", st["port"])
         if st["port_open"]:
@@ -288,8 +319,9 @@ def active_proxy(refresh=False):
     win = _win_sys_proxy()
     if win:
         candidates.append(win)
-    for port in (V2RAYN_PORT, STASHBOX_PORT):
-        c = ("127.0.0.1", port)
+    fallback_ports = cfg["proxy"].get("fallback_ports") or [V2RAYN_PORT, 7897, 7890, STASHBOX_PORT]
+    for port in fallback_ports:
+        c = ("127.0.0.1", int(port))
         if c not in candidates:
             candidates.append(c)
     for env_key in ("https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY"):
@@ -312,6 +344,8 @@ def proxy_label(proxy=None):
     port = proxy[1]
     if port == V2RAYN_PORT:
         return f"v2rayN ({port})"
+    if port in (7897, 7890):
+        return f"Clash/Mihomo ({port})"
     if port == STASHBOX_PORT:
         return f"Stashbox ({port})"
     return f"本地代理 ({port})"

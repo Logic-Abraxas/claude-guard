@@ -1,0 +1,265 @@
+name: Release & GitHub Pages APT Repo
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to package (defaults to VERSION file, e.g. 1.0.0)"
+        required: false
+        default: ""
+      create_release:
+        description: "Publish/update GitHub Release for this version"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-apt
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          else
+            RAW="${{ inputs.version }}"
+            if [[ -z "$RAW" ]]; then
+              RAW="$(tr -d '[:space:]' < VERSION)"
+            fi
+            VER="${RAW#v}"
+            TAG="v${VER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${VER} (tag: ${TAG})"
+
+  build-linux:
+    name: Build Linux .deb & Tarball
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run unit tests
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s windows/tests -v
+      - name: Build Debian .deb package
+        run: |
+          VER="${{ needs.resolve-version.outputs.version }}"
+          bash packaging/deb/build-deb.sh "$VER" dist
+          dpkg-deb --info "dist/claude-guard_${VER}_all.deb"
+      - name: Build Linux source tarball
+        run: |
+          VER="${{ needs.resolve-version.outputs.version }}"
+          mkdir -p dist
+          tar -czf "dist/claude-guard-linux-v${VER}.tar.gz" \
+            --transform "s,^,claude-guard-linux-v${VER}/," \
+            VERSION LICENSE README.md README.en.md SECURITY.md CHANGELOG.md \
+            install.sh uninstall.sh guard system
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            dist/claude-guard_*_all.deb
+            dist/claude-guard-linux-*.tar.gz
+
+  build-windows:
+    name: Build Windows Release Zip
+    needs: resolve-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run Windows unit tests
+        run: |
+          python -m unittest discover -s windows/tests -v
+      - name: Build Windows release zip
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.resolve-version.outputs.version }}"
+          powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-release.ps1 -Version $ver -OutDir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/claude-guard-windows-*.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [resolve-version, build-linux, build-windows]
+    if: github.event_name == 'push' || inputs.create_release == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-artifacts
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-artifacts
+          path: release-assets
+      - name: Generate SHA256SUMS.txt & Scoop manifest
+        run: |
+          VER="${{ needs.resolve-version.outputs.version }}"
+          (
+            cd release-assets
+            sha256sum "claude-guard_${VER}_all.deb" "claude-guard-linux-v${VER}.tar.gz" "claude-guard-windows-v${VER}.zip" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+          WIN_SHA="$(awk '/claude-guard-windows-/{print $1}' release-assets/SHA256SUMS.txt)"
+          python3 - "$VER" "$WIN_SHA" "${{ github.repository }}" <<'PY'
+          import json, sys
+          from pathlib import Path
+          ver, sha, repo = sys.argv[1:4]
+          m = json.loads(Path("packaging/scoop/claude-guard.json").read_text(encoding="utf-8"))
+          m["version"] = ver
+          m["homepage"] = f"https://github.com/{repo}"
+          m["url"] = f"https://github.com/{repo}/releases/download/v{ver}/claude-guard-windows-v{ver}.zip"
+          m["hash"] = sha
+          m["checkver"]["github"] = f"https://github.com/{repo}"
+          m["autoupdate"]["url"] = f"https://github.com/{repo}/releases/download/v$version/claude-guard-windows-v$version.zip"
+          Path("release-assets/claude-guard.scoop.json").write_text(json.dumps(m, indent=4) + "\n", encoding="utf-8")
+          PY
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.resolve-version.outputs.tag }}"
+          VER="${{ needs.resolve-version.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Claude Guard v${VER}" \
+              --generate-notes
+          fi
+
+  publish-apt-pages:
+    name: Publish GitHub Pages APT Repository
+    needs: [resolve-version, build-linux]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-artifacts
+          path: incoming
+      - name: Install APT packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq dpkg-dev apt-utils gnupg
+      - name: Build APT repository tree
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          VER="${{ needs.resolve-version.outputs.version }}"
+          OWNER="${GITHUB_REPOSITORY_OWNER}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER,,}.github.io/${REPO_NAME}"
+
+          mkdir -p \
+            apt-site/pool/main \
+            apt-site/dists/stable/main/binary-all \
+            apt-site/dists/stable/main/binary-amd64 \
+            apt-site/dists/stable/main/binary-arm64
+          cp incoming/claude-guard_*_all.deb apt-site/pool/main/
+
+          (
+            cd apt-site
+            dpkg-scanpackages --multiversion pool/main > dists/stable/main/binary-all/Packages
+            gzip -k -f -9 dists/stable/main/binary-all/Packages
+            for arch in amd64 arm64; do
+              cp dists/stable/main/binary-all/Packages "dists/stable/main/binary-${arch}/Packages"
+              cp dists/stable/main/binary-all/Packages.gz "dists/stable/main/binary-${arch}/Packages.gz"
+            done
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Claude Guard" \
+              -o APT::FTPArchive::Release::Label="Claude Guard APT" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64 all" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/stable > dists/stable/Release
+          )
+
+          SIGNED="false"
+          if [[ -n "${APT_GPG_PRIVATE_KEY:-}" ]]; then
+            export GNUPGHOME="$(mktemp -d)"
+            chmod 700 "$GNUPGHOME"
+            printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+            KEY_FP="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+            gpg --batch --armor --export "$KEY_FP" > apt-site/gpg.key
+            GPG_ARGS=(--batch --yes --digest-algo SHA256 -u "$KEY_FP")
+            if [[ -n "${APT_GPG_PASSPHRASE:-}" ]]; then
+              GPG_ARGS+=(--pinentry-mode loopback --passphrase "$APT_GPG_PASSPHRASE")
+            fi
+            gpg "${GPG_ARGS[@]}" -abs -o apt-site/dists/stable/Release.gpg apt-site/dists/stable/Release
+            gpg "${GPG_ARGS[@]}" --clearsign -o apt-site/dists/stable/InRelease apt-site/dists/stable/Release
+            rm -rf "$GNUPGHOME"
+            SIGNED="true"
+          else
+            echo "::warning::APT_GPG_PRIVATE_KEY secret is not configured; published unsigned APT metadata. Add APT_GPG_PRIVATE_KEY in repo Secrets to enable signed apt-get installs."
+          fi
+
+          touch apt-site/.nojekyll
+          cat > apt-site/index.html <<HTML
+          <!doctype html>
+          <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <title>Claude Guard APT Repository</title>
+            <style>
+              body { font-family: system-ui, -apple-system, sans-serif; max-width: 780px; margin: 48px auto; padding: 0 20px; line-height: 1.6; color: #1f2328; }
+              pre { background: #f6f8fa; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+              code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+            </style>
+          </head>
+          <body>
+            <h1>Claude Guard APT Repository</h1>
+            <p>Latest package version: <strong>${VER}</strong> (GPG signed: <code>${SIGNED}</code>)</p>
+            <h2>Install via APT (WSL2 / Ubuntu)</h2>
+            <pre><code>curl -fsSL ${PAGES_URL}/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/claude-guard.gpg
+          echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] ${PAGES_URL} stable main" | sudo tee /etc/apt/sources.list.d/claude-guard.list
+          sudo apt-get update && sudo apt-get install -y claude-guard</code></pre>
+            <h2>Direct .deb Download</h2>
+            <p><a href="pool/main/claude-guard_${VER}_all.deb">claude-guard_${VER}_all.deb</a></p>
+            <p>Project home: <a href="https://github.com/${GITHUB_REPOSITORY}">github.com/${GITHUB_REPOSITORY}</a></p>
+          </body>
+          </html>
+          HTML
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: apt-site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

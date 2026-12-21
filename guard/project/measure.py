@@ -294,8 +294,12 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
     dns_ok, dns_geo = get(ds, (False, {}))
     target = host.get("target")
     exit_geo = host.get("exit_geo") if isinstance(host.get("exit_geo"), dict) else {}
+    expected_cc = str(host.get("expected_country") or "US").strip().upper()
+    max_skew = int(host.get("max_clock_skew_sec") or 60)
+    font_iso = host.get("font_isolation", True) is not False
     meta["exit_geo"] = exit_geo
     meta["dns_geo"] = dns_geo
+    meta["expected_country"] = expected_cc
     meta["fast"] = FAST
     if clock_skew is not None:
         meta["clock_skew_sec"] = clock_skew
@@ -314,13 +318,13 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
             and host["system"] == target
             and [os.environ.get("TZ"), lang] == target
             and Path("/etc/localtime").read_bytes() == Path("/usr/share/zoneinfo", target[0]).read_bytes()
-            and (clock_skew is None or clock_skew <= 60)
+            and (clock_skew is None or clock_skew <= max_skew)
         )
 
     record(4, sysmatch, "发行版或进程与出口/时钟不匹配")
     if FAST:
         record(5, lambda: bool(target), "浏览器与出口不匹配／未知")
-        record(10, lambda: terminal and terminal[1] == "US" and list(terminal) == host.get("trace"), "宿主、终端未证实同一美国出口")
+        record(10, lambda: terminal and terminal[1] == expected_cc and list(terminal) == host.get("trace"), f"宿主、终端未证实同一 {expected_cc} 出口")
         record(11, lambda: True, "浏览器 WebRTC 探测失败或发现 srflx/非回环候选")
     else:
         if isinstance(browser_langs, list):
@@ -335,7 +339,7 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
                 return False
             if geo_perm != "denied":
                 return False
-            if not isinstance(cjk_fonts, list) or len(cjk_fonts) != 0:
+            if font_iso and (not isinstance(cjk_fonts, list) or len(cjk_fonts) != 0):
                 return False
             if isinstance(browser_langs, list) and browser_langs:
                 if len(browser_langs) != len(set(browser_langs)):
@@ -345,7 +349,7 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
             return True
 
         record(5, browser_clean, "浏览器区域/定位/字体隔离未通过")
-        record(10, lambda: terminal and terminal[1] == "US" and terminal == bt and list(terminal) == host.get("trace"), "宿主、终端、浏览器未证实同一美国出口")
+        record(10, lambda: terminal and terminal[1] == expected_cc and terminal == bt and list(terminal) == host.get("trace"), f"宿主、终端、浏览器未证实同一 {expected_cc} 出口")
 
         def webrtc_clean():
             if not isinstance(webrtc, dict) or not webrtc.get("done"):
@@ -363,8 +367,8 @@ with futures.ThreadPoolExecutor(max_workers=5) as pool:
         record(11, webrtc_clean, "浏览器 WebRTC 探测失败或发现 srflx/非回环候选")
     record(
         12,
-        lambda: isinstance(dns_geo, dict) and dns_geo.get("cc") == "US" and isinstance(exit_geo, dict) and exit_geo.get("cc") == "US",
-        "DNS 递归出口或代理出口归属地未证实为美国",
+        lambda: isinstance(dns_geo, dict) and dns_geo.get("cc") == expected_cc and isinstance(exit_geo, dict) and exit_geo.get("cc") == expected_cc,
+        f"DNS 递归出口或代理出口归属地未证实为 {expected_cc}",
     )
     v2rayn = host.get("v2rayn") if isinstance(host.get("v2rayn"), dict) else {}
     meta["v2rayn"] = v2rayn

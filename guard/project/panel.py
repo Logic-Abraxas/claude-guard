@@ -143,7 +143,13 @@ def show(cwd,api,interactive):
     # Chrome defaults to en-US in a fresh profile when WSL uses the C locale.
     browser_cfg=valid(saved.get("browser",(default[0],"en-US" if default[1] in ("C","POSIX") else default[1])))
     target,source=geo(api)
-    if target and not same(system,target):
+    auto_sync = True
+    try:
+        import config
+        auto_sync = bool(config.load_config()["region"].get("auto_sync_region", True))
+    except Exception:
+        pass
+    if auto_sync and target and not same(system,target):
         try:
             subprocess.run(["/usr/bin/sudo","-n","/usr/local/lib/claude-dns-guard/project/distro-region"],input=json.dumps(target),text=True,timeout=70,check=True)
         except (OSError, subprocess.SubprocessError):

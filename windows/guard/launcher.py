@@ -20,8 +20,13 @@ from .config import (
     MANAGED_SETTINGS_PATH,
     OFFICIAL_ANTHROPIC_HOSTS,
     detect_real_claude_bin,
+    dump_toml,
+    format_toml_value,
+    guard_version,
     load_config,
     runtime_dir,
+    set_config_value,
+    user_state_dir,
 )
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -407,26 +412,118 @@ def run_guard_cli(args: list[str]) -> int:
 
     if sub in ("-h", "--help", "help"):
         print(
-            "用法: claude-guard <command>\n"
-            "  status            查看当前守卫状态摘要（13/13 绿灯/红灯）\n"
-            "  check             执行完整 13 项合规自检并输出详细报告\n"
-            "  doctor            诊断真实 claude.exe、防火墙、托管策略、代理与后台服务\n"
-            "  firewall status   查看 Windows 防火墙与规则绑定状态\n"
-            "  daemon start|stop|status  管理本地守卫代理/DoH/门禁后台服务\n"
-            "  sync-tz           将 Windows 系统时区同步至当前美国出口 IP 时区\n"
-            "  update            经守卫代理安全升级官方 Claude Code CLI\n"
+            f"claude-guard {guard_version()} (windows)\n"
+            "用法: claude-guard <command> [options]\n"
+            "  version                          查看 claude-guard 版本号\n"
+            "  status [--json]                  查看当前守卫状态摘要（13/13 绿灯/红灯）\n"
+            "  check [--json]                   执行完整 13 项合规自检并输出详细报告\n"
+            "  doctor                           诊断真实 claude.exe、防火墙、托管策略、代理与后台服务\n"
+            "  config show [--json]             查看当前生效配置（System + User 合并）\n"
+            "  config path                      查看管理员与用户 config.toml 路径\n"
+            "  config get <section.key>         读取单个配置项\n"
+            "  config set [--system] <k> <v>    修改用户偏好（或管理员 --system 安全策略）\n"
+            "  firewall status                  查看 Windows 防火墙与规则绑定状态\n"
+            "  daemon start|stop|status         管理本地守卫代理/DoH/门禁后台服务\n"
+            "  sync-tz                          将 Windows 系统时区同步至当前出口 IP 时区\n"
+            "  update                           经守卫代理安全升级官方 Claude Code CLI\n"
         )
         return 0
 
+    if sub in ("version", "--version", "-v"):
+        print(f"claude-guard {guard_version()} (windows)")
+        return 0
+
+    if sub == "config":
+        csub = rest[0] if rest else "show"
+        cargs = rest[1:]
+        if csub == "path":
+            sys_p = INSTALL_BASE / "config.toml"
+            usr_p = user_state_dir() / "config.toml"
+            print(f"system : {sys_p} ({'exists' if sys_p.is_file() else 'not created'})")
+            print(f"user   : {usr_p} ({'exists' if usr_p.is_file() else 'not created'})")
+            return 0
+        if csub == "show":
+            cfg = load_config()
+            if "--json" in cargs:
+                print(json.dumps(cfg, ensure_ascii=False, indent=2))
+            else:
+                print(dump_toml(cfg), end="")
+            return 0
+        if csub == "get":
+            if not cargs or "." not in cargs[0]:
+                print("Usage: claude-guard config get <section.key>", file=sys.stderr)
+                return 2
+            sec, key = cargs[0].split(".", 1)
+            cfg = load_config()
+            if sec not in cfg or key not in cfg[sec]:
+                print(f"Unknown key: {sec}.{key}", file=sys.stderr)
+                return 2
+            val = cfg[sec][key]
+            print(json.dumps(val, ensure_ascii=False) if isinstance(val, (list, dict, bool)) else val)
+            return 0
+        if csub == "set":
+            system_flag = False
+            filtered = []
+            for tok in cargs:
+                if tok == "--system":
+                    system_flag = True
+                else:
+                    filtered.append(tok)
+            if len(filtered) < 2 or "." not in filtered[0]:
+                print("Usage: claude-guard config set [--system] <section.key> <value>", file=sys.stderr)
+                return 2
+            sec, key = filtered[0].split(".", 1)
+            try:
+                path, val = set_config_value(sec, key, filtered[1], system=system_flag)
+            except (KeyError, ValueError, PermissionError, OSError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 2
+            print(f"Updated {sec}.{key} = {format_toml_value(val)} in {path}")
+            return 0
+        print(f"Unknown config subcommand: {csub}", file=sys.stderr)
+        return 2
+
     if sub == "check":
+        if "--json" in rest:
+            if not start_daemon():
+                print(json.dumps({"ok": False, "error": "daemon unavailable"}, ensure_ascii=False))
+                return 2
+            reply = _gate_rpc("report", timeout=45.0)
+            items = reply.get("items") or gate.empty("未取得检测结果")
+            meta = reply.get("meta") if isinstance(reply.get("meta"), dict) else {}
+            passed = sum(not reason for reason in items)
+            checks = [
+                {"index": i, "name": name, "ok": not why, "reason": why}
+                for i, (name, why) in enumerate(zip(gate.NAMES, items), 1)
+            ]
+            print(json.dumps({
+                "ok": passed == len(gate.NAMES),
+                "passed": passed,
+                "total": len(gate.NAMES),
+                "summary": gate.summary(items),
+                "checks": checks,
+                "meta": meta,
+            }, ensure_ascii=False, indent=2))
+            return 0 if passed == len(gate.NAMES) else 2
         return run_claude(["--session-check"])
 
     if sub == "status":
+        as_json = "--json" in rest
         if not daemon_alive():
-            print(gate.format_status_line(gate.empty("后台服务未运行"), {}))
+            if as_json:
+                print(json.dumps({"ok": False, "daemon_running": False, "status": "后台服务未运行"}, ensure_ascii=False))
+            else:
+                print(gate.format_status_line(gate.empty("后台服务未运行"), {}))
             return 2
         reply = _gate_rpc("client-status", timeout=15.0)
-        print(reply.get("stdout") or "")
+        if as_json:
+            print(json.dumps({
+                "ok": bool(reply.get("ok")),
+                "daemon_running": True,
+                "status": (reply.get("stdout") or "").strip(),
+            }, ensure_ascii=False, indent=2))
+        else:
+            print(reply.get("stdout") or "")
         return 0 if reply.get("ok") else 2
 
     if sub == "update":

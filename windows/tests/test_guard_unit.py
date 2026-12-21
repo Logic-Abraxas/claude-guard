@@ -251,6 +251,41 @@ class TestBrowserAndGate(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_version_and_config_cli_parity(self):
+        import io
+        import json
+        import tempfile
+        from contextlib import redirect_stdout
+
+        repo_ver = (WIN_ROOT.parent / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(config.guard_version(), repo_ver)
+
+        with tempfile.TemporaryDirectory() as td:
+            usr_cfg = Path(td) / "user.toml"
+            with self.assertRaises(PermissionError):
+                config.set_config_value("security", "require_firewall", "false", system=False, target_path=usr_cfg)
+            with self.assertRaises(PermissionError):
+                config.set_config_value("proxy", "guard_proxy_port", "10808", system=False, target_path=usr_cfg)
+            path, val = config.set_config_value("region", "expected_country", "gb", system=False, target_path=usr_cfg)
+            self.assertEqual(path, usr_cfg)
+            self.assertEqual(val, "GB")
+            reparsed = config.parse_simple_toml(usr_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(reparsed["region"]["expected_country"], "GB")
+
+        buf_ver = io.StringIO()
+        with redirect_stdout(buf_ver):
+            rc_ver = launcher.run_guard_cli(["version"])
+        self.assertEqual(rc_ver, 0)
+        self.assertIn(repo_ver, buf_ver.getvalue())
+
+        buf_cfg = io.StringIO()
+        with redirect_stdout(buf_cfg):
+            rc_cfg = launcher.run_guard_cli(["config", "show", "--json"])
+        self.assertEqual(rc_cfg, 0)
+        parsed = json.loads(buf_cfg.getvalue())
+        self.assertIn("proxy", parsed)
+        self.assertIn("security", parsed)
+
 
 if __name__ == "__main__":
     unittest.main()

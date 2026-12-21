@@ -1,9 +1,17 @@
 import fcntl, ipaddress,json,os,tempfile
 from pathlib import Path
+import config
 import panel
 from routing import destination,tunnel,v2rayn_state
 def snapshot():
-    data={"system": panel.system_default(), "v2rayn": v2rayn_state(refresh=False)}
+    cfg = config.load_config()
+    data={
+        "system": panel.system_default(),
+        "v2rayn": v2rayn_state(refresh=False),
+        "expected_country": cfg["region"]["expected_country"],
+        "max_clock_skew_sec": int(cfg["region"]["max_clock_skew_sec"]),
+        "font_isolation": bool(cfg["sandbox"]["font_isolation"]),
+    }
     for attempt in range(2):
         try:
             domain="www.cloudflare.com"

@@ -32,6 +32,21 @@ elif mode == "report":
     print(format_report(items, meta))
     if n != total:
         sys.exit(2)
+elif mode == "report-json":
+    checks = [
+        {"index": i, "name": name, "ok": not why, "reason": why}
+        for i, (name, why) in enumerate(zip(NAMES, items), 1)
+    ]
+    print(json.dumps({
+        "ok": n == total,
+        "passed": n,
+        "total": total,
+        "summary": summary(items),
+        "checks": checks,
+        "meta": meta,
+    }, ensure_ascii=False, indent=2))
+    if n != total:
+        sys.exit(2)
 elif n != total:
     print(summary(items), file=sys.stderr)
     sys.exit(2)

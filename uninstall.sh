@@ -45,7 +45,8 @@ rm -f \
   /etc/systemd/system/claude-doh.service \
   /etc/systemd/user/claudedns.slice \
   /etc/profile.d/claude-distro-locale.sh \
-  /etc/sudoers.d/claude-distro-region
+  /etc/sudoers.d/claude-distro-region \
+  /usr/local/bin/claude-guard
 rm -rf "$INSTALL_BASE" /run/claude-dns-guard
 
 if [[ -d /run/systemd/system ]]; then
@@ -60,4 +61,4 @@ fi
 
 echo ""
 echo "Claude Guard (WSL2 / Ubuntu) has been uninstalled."
-echo "Note: /etc/wsl.conf, ~/.local/share/claude-project-homes, and ~/.local/state/claude-session-regions were preserved."
+echo "Note: /etc/wsl.conf, /etc/claude-guard/config.toml, ~/.local/share/claude-project-homes, and ~/.local/state/claude-session-regions were preserved."
