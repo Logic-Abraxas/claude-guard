@@ -23,7 +23,7 @@ WEBRTC_JS = """<body><script>
     const perm = await navigator.permissions.query({name: 'geolocation'});
     geo_perm = perm.state;
   } catch (e) {
-    geo_perm = 'denied';
+    geo_perm = 'error';
   }
   const candidates = [];
   let state = 'init';
@@ -135,6 +135,7 @@ def _browser_args(browser_exe: Path, user_data_dir: str, proxy_port: int, lang: 
         "--metrics-recording-only",
         "--mute-audio",
         "--blink-settings=imagesEnabled=false",
+        "--deny-permission-prompts",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--enforce-webrtc-ip-permission-check",
         f"--user-data-dir={user_data_dir}",

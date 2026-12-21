@@ -446,6 +446,34 @@ def _doh_json(connect_target: str, sni_host: str, path: str, timeout: float = 6.
     raise OSError("DoH request failed")
 
 
+def _parse_ipconfig_networks(raw: bytes) -> list[ipaddress.IPv4Network]:
+    """Parse IPv4 interface networks from Windows ipconfig output (EN UTF-8 and ZH GBK/cp936)."""
+    found: list[ipaddress.IPv4Network] = []
+    for enc in ("utf-8", "gbk", "cp936", "mbcs"):
+        try:
+            text = raw.decode(enc, "ignore")
+        except LookupError:
+            continue
+        cur_ip: str | None = None
+        for line in text.splitlines():
+            m_ip = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", line)
+            if not m_ip:
+                continue
+            addr = m_ip.group(1)
+            low = line.lower()
+            if "ipv4" in low:
+                cur_ip = addr
+            elif cur_ip and ("mask" in low or "掩码" in line):
+                try:
+                    net = ipaddress.IPv4Network(f"{cur_ip}/{addr}", strict=False)
+                    if net not in found:
+                        found.append(net)
+                except ValueError:
+                    pass
+                cur_ip = None
+    return found
+
+
 def local_networks() -> list[ipaddress.IPv4Network]:
     """Collect locally assigned IPv4 interface networks to block host-network SSRF."""
     global _NETS_CACHE
@@ -467,25 +495,9 @@ def local_networks() -> list[ipaddress.IPv4Network]:
                 timeout=3,
                 creationflags=_CREATE_NO_WINDOW,
             )
-            text = raw.decode("utf-8", "ignore")
-            # Parse IPv4 address + subnet mask pairs from ipconfig (works for EN/ZH Windows)
-            cur_ip: str | None = None
-            for line in text.splitlines():
-                m_ip = re.search(r"(\d{1,3}(?:\.\d{1,3}){3})", line)
-                if not m_ip:
-                    continue
-                addr = m_ip.group(1)
-                low = line.lower()
-                if "ipv4" in low:
-                    cur_ip = addr
-                elif cur_ip and ("mask" in low or "掩码" in line):
-                    try:
-                        net = ipaddress.IPv4Network(f"{cur_ip}/{addr}", strict=False)
-                        if net not in result:
-                            result.append(net)
-                    except ValueError:
-                        pass
-                    cur_ip = None
+            for net in _parse_ipconfig_networks(raw):
+                if net not in result:
+                    result.append(net)
         except (OSError, subprocess.SubprocessError):
             pass
 

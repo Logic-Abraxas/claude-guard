@@ -40,6 +40,14 @@ $cur = (Get-ItemProperty -Path $regPath -Name Path -ErrorAction SilentlyContinue
 if ($cur) {
     $filtered = @($cur -split ";" | Where-Object { $_ -and ($_.Trim().TrimEnd("\") -ine $BinDir.TrimEnd("\")) })
     Set-ItemProperty -Path $regPath -Name Path -Value ($filtered -join ";")
+    try {
+        $sig = '[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+        $t = Add-Type -MemberDefinition $sig -Name Win32EnvBroadcastUninstall -Namespace ClaudeGuard -PassThru -ErrorAction SilentlyContinue
+        if ($t) {
+            [UIntPtr]$r = [UIntPtr]::Zero
+            $t::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, "Environment", 2, 3000, [ref]$r) | Out-Null
+        }
+    } catch {}
 }
 
 Write-Output "==> Checking managed-settings.json..."

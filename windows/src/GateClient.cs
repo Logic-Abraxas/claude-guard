@@ -6,12 +6,31 @@ using System.Text.RegularExpressions;
 
 internal static class GateClient
 {
+    private static string ResolveInstallBase()
+    {
+        string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+        DirectoryInfo parent = Directory.GetParent(exeDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        if (parent != null && File.Exists(Path.Combine(parent.FullName, "install-meta.json")))
+            return parent.FullName;
+        return @"C:\ProgramData\ClaudeWindowsGuard";
+    }
+
     private static int ResolveGatePort()
     {
-        string envPort = Environment.GetEnvironmentVariable("CLAUDE_GUARD_GATE_PORT");
-        int port;
-        if (!string.IsNullOrWhiteSpace(envPort) && int.TryParse(envPort.Trim(), out port) && port > 0 && port <= 65535)
-            return port;
+        // Security: never trust CLAUDE_GUARD_GATE_PORT from caller env (would let a process
+        // redirect managed-settings UserPromptSubmit hook to a fake local TCP listener).
+        string metaPath = Path.Combine(ResolveInstallBase(), "install-meta.json");
+        if (File.Exists(metaPath))
+        {
+            try
+            {
+                string meta = File.ReadAllText(metaPath, Encoding.UTF8);
+                int port = ReadJsonInt(meta, "gate_port", 0);
+                if (port > 0 && port <= 65535)
+                    return port;
+            }
+            catch { }
+        }
         return 18411;
     }
 

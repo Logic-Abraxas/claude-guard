@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import bridge, browser, firewall, panel, routing
-from .config import MANAGED_SETTINGS_PATH, OFFICIAL_ANTHROPIC_HOSTS, load_config
+from .config import INSTALL_BASE, MANAGED_SETTINGS_PATH, OFFICIAL_ANTHROPIC_HOSTS, load_config, normalize_win_path
 from .gate import NAMES
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -126,12 +126,15 @@ def _managed_settings_intact() -> bool:
         data = json.loads(MANAGED_SETTINGS_PATH.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return False
+    expected_gate = normalize_win_path(INSTALL_BASE / "bin" / "gate-client.exe").replace("\\", "/")
     hooks = (data.get("hooks") or {}).get("UserPromptSubmit") or []
     for entry in hooks:
         for h in entry.get("hooks") or []:
+            cmd_norm = str(h.get("command", "")).strip().replace("\\", "/").lower()
             if (
                 str(h.get("onFailure", "")).lower() == "block"
-                and "gate-client" in str(h.get("command", "")).lower()
+                and expected_gate.lower() in cmd_norm
+                and "submit" in cmd_norm
             ):
                 return True
     return False
@@ -320,8 +323,9 @@ def run_measure_sync(fast: bool = False) -> dict[str, Any]:
         f_term = pool.submit(_terminal_trace, guard_proxy_port)
         f_dns = pool.submit(_dns_and_egress, doh_addr, doh_port)
         f_outage = pool.submit(_run_outage_check_sync)
-        f_bp = None if fast else pool.submit(browser.run_probe, guard_proxy_port, "en-US")
-        f_bt = None if fast else pool.submit(browser.fetch_url, TRACE_URL, guard_proxy_port, "en-US")
+        probe_lang = f"{panel._COMMON_LANG.get(expected_cc, 'en')}-{expected_cc}"
+        f_bp = None if fast else pool.submit(browser.run_probe, guard_proxy_port, probe_lang)
+        f_bt = None if fast else pool.submit(browser.fetch_url, TRACE_URL, guard_proxy_port, probe_lang)
 
         fw = f_fw.result()
         probe = f_probe.result()

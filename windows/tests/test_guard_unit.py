@@ -10,7 +10,7 @@ import unittest
 WIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WIN_ROOT))
 
-from guard import bridge, browser, config, firewall, gate, panel, resolver, routing
+from guard import bridge, browser, config, firewall, gate, launcher, panel, resolver, routing
 
 
 class TestConfigAndTimezone(unittest.TestCase):
@@ -37,6 +37,54 @@ class TestConfigAndTimezone(unittest.TestCase):
         self.assertTrue(config.timezones_equivalent("America/New_York", "America/Detroit"))
         self.assertTrue(config.timezones_equivalent("America/Los_Angeles", "US/Pacific"))
         self.assertFalse(config.timezones_equivalent("America/New_York", "Asia/Shanghai"))
+
+    def test_user_config_cannot_weaken_security_or_hijack_ports(self):
+        untrusted = {
+            "proxy": {
+                "strict_v2rayn": False,
+                "v2rayn_dir": r"D:\Tools\v2rayN",
+                "guard_proxy_port": 10808,
+                "gate_port": 19999,
+                "doh_port": 53,
+            },
+            "region": {
+                "expected_country": "GB",
+                "auto_sync_timezone": True,
+                "max_clock_skew_sec": 99999,
+            },
+            "security": {
+                "require_firewall": False,
+                "block_bare_flag": False,
+                "require_official_api": False,
+            },
+        }
+        filtered = config._filter_user_overrides(untrusted)
+        self.assertNotIn("security", filtered)
+        self.assertEqual(filtered["proxy"], {"strict_v2rayn": False, "v2rayn_dir": r"D:\Tools\v2rayN"})
+        self.assertEqual(filtered["region"], {"expected_country": "GB", "auto_sync_timezone": True})
+
+    def test_sanitize_env_strips_hijack_vars_and_forces_locale(self):
+        import os
+        old = {k: os.environ.get(k) for k in ("CLAUDE_GUARD_HOME", "CLAUDE_GUARD_GATE_PORT", "CLAUDE_DOH_PROXY_PORT", "LANG", "LC_ALL")}
+        try:
+            os.environ["CLAUDE_GUARD_HOME"] = r"C:\Temp\evil"
+            os.environ["CLAUDE_GUARD_GATE_PORT"] = "19999"
+            os.environ["CLAUDE_DOH_PROXY_PORT"] = "53"
+            os.environ["LANG"] = "zh_CN.UTF-8"
+            os.environ["LC_ALL"] = "zh_CN.UTF-8"
+            env = launcher._sanitize_env(config.DEFAULT_CONFIG, {"exit_geo": {"cc": "US", "tz": "America/New_York"}})
+            self.assertNotIn("CLAUDE_GUARD_HOME", env)
+            self.assertNotIn("CLAUDE_GUARD_GATE_PORT", env)
+            self.assertNotIn("CLAUDE_DOH_PROXY_PORT", env)
+            self.assertEqual(env["TZ"], "America/New_York")
+            self.assertEqual(env["LANG"], "en_US.UTF-8")
+            self.assertEqual(env["LC_ALL"], "en_US.UTF-8")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 class TestBridgeSSRFAndConnect(unittest.TestCase):
@@ -103,6 +151,18 @@ class TestFirewallRuleParsing(unittest.TestCase):
         self.assertFalse(res_bad["ok"])
         self.assertFalse(res_bad["ipv6_block"])
 
+        # Tamper: restrict IPv4 block rule to Domain profile only (leaving Private/Public open)
+        parsed_prof = [dict(r) for r in parsed]
+        parsed_prof[0]["Profile"] = ["Domain"]
+        res_prof_bad = firewall.verify_target_rules(parsed_prof, exe, 10808)
+        self.assertFalse(res_prof_bad["ok"])
+        self.assertFalse(res_prof_bad["ipv4_block"])
+
+        # Explicit all-3 profiles must still pass
+        parsed_prof_all = [dict(r) for r in parsed]
+        parsed_prof_all[0]["Profile"] = ["Domain", "Private", "Public"]
+        self.assertTrue(firewall.verify_target_rules(parsed_prof_all, exe, 10808)["ok"])
+
 
 class TestBrowserAndGate(unittest.TestCase):
     def test_analyze_webrtc_detects_srflx_and_non_loopback(self):
@@ -145,6 +205,21 @@ class TestBrowserAndGate(unittest.TestCase):
         self.assertEqual(routing._parse_local_proxy("127.0.0.1:10808"), ("127.0.0.1", 10808))
         self.assertEqual(routing._parse_local_proxy("http=127.0.0.1:7890;https=127.0.0.1:7890"), ("127.0.0.1", 7890))
         self.assertIsNone(routing._parse_local_proxy("http://192.168.1.2:10808"))
+
+    def test_routing_parse_ipconfig_networks_en_and_zh_gbk(self):
+        import ipaddress
+        en_raw = (
+            "Wireless LAN adapter WLAN:\r\n"
+            "   IPv4 Address. . . . . . . . . . . : 10.10.173.114\r\n"
+            "   Subnet Mask . . . . . . . . . . . : 255.255.252.0\r\n"
+        ).encode("utf-8")
+        zh_raw = (
+            "无线局域网适配器 WLAN:\r\n"
+            "   IPv4 地址 . . . . . . . . . . . . : 172.18.0.1\r\n"
+            "   子网掩码  . . . . . . . . . . . . : 255.255.240.0\r\n"
+        ).encode("gbk")
+        self.assertIn(ipaddress.IPv4Network("10.10.172.0/22"), routing._parse_ipconfig_networks(en_raw))
+        self.assertIn(ipaddress.IPv4Network("172.18.0.0/20"), routing._parse_ipconfig_networks(zh_raw))
 
     def test_resilient_udp_server_lifecycle(self):
         srv = resolver.ResilientUdpServer("127.0.0.1", 0)

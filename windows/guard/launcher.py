@@ -182,6 +182,46 @@ def _close_handle(handle) -> None:
         pass
 
 
+def ensure_user_path_front() -> tuple[bool, bool]:
+    """Ensure C:\\ProgramData\\ClaudeWindowsGuard\\bin is first in HKCU\\Environment\\Path (no admin needed).
+
+    Returns (ok, changed). Mirrors Linux outer.py's relock_npm_shim() so running the official
+    Claude installer during `claude update` can never leave bare claude.exe ahead of the Guard shim.
+    """
+    if sys.platform != "win32":
+        return True, False
+    bin_dir = str(INSTALL_BASE / "bin")
+    norm_target = bin_dir.rstrip("\\/").lower()
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            "Environment",
+            0,
+            winreg.KEY_READ | winreg.KEY_SET_VALUE,
+        ) as key:
+            try:
+                cur, reg_type = winreg.QueryValueEx(key, "Path")
+                cur = str(cur or "")
+            except FileNotFoundError:
+                cur, reg_type = "", winreg.REG_EXPAND_SZ
+            parts = [p for p in cur.split(";") if p and p.strip()]
+            if parts and parts[0].strip().rstrip("\\/").lower() == norm_target:
+                return True, False
+            filtered = [p for p in parts if p.strip().rstrip("\\/").lower() != norm_target]
+            new_val = ";".join([bin_dir, *filtered])
+            winreg.SetValueEx(key, "Path", 0, reg_type, new_val)
+        try:
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            res = ctypes.c_size_t(0)
+            user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 3000, ctypes.byref(res))
+        except Exception:
+            pass
+        return True, True
+    except OSError:
+        return False, False
+
+
 def _handle_safe_update() -> int:
     cfg = load_config()
     if cfg["proxy"].get("strict_v2rayn", True):
@@ -224,6 +264,12 @@ def _handle_safe_update() -> int:
     if res.returncode != 0:
         return res.returncode
 
+    path_ok, path_relocked = ensure_user_path_front()
+    if path_relocked:
+        print(f"已自动重新锁定用户 PATH 首位 -> {INSTALL_BASE / 'bin'}。", file=sys.stderr)
+    elif not path_ok:
+        print(f"提示：未能自动检查 HKCU PATH，请确认 {INSTALL_BASE / 'bin'} 仍在首位。", file=sys.stderr)
+
     fw = firewall.verify_firewall()
     if fw.get("ok"):
         print("升级完成，Windows 防火墙规则绑定校验通过。", file=sys.stderr)
@@ -238,7 +284,16 @@ def _sanitize_env(cfg: dict[str, dict[str, Any]], meta: dict[str, Any]) -> dict[
     proxy_url = f"http://127.0.0.1:{guard_proxy_port}"
 
     env = dict(os.environ)
-    for k in ("ALL_PROXY", "all_proxy"):
+    for k in (
+        "ALL_PROXY",
+        "all_proxy",
+        "CLAUDE_GUARD_HOME",
+        "CLAUDE_GUARD_GATE_PORT",
+        "CLAUDE_GUARD_PROXY_PORT",
+        "CLAUDE_GUARD_ALLOW_CUSTOM_API",
+        "CLAUDE_GUARD_BROWSER",
+        "CLAUDE_DOH_PROXY_PORT",
+    ):
         env.pop(k, None)
 
     if require_official:
@@ -248,7 +303,7 @@ def _sanitize_env(cfg: dict[str, dict[str, Any]], meta: dict[str, Any]) -> dict[
             if host not in OFFICIAL_ANTHROPIC_HOSTS:
                 raise SystemExit(
                     f"已阻断启动：检测到非官方 ANTHROPIC_BASE_URL={base_url}。"
-                    "请清理中转环境变量，或在 config.toml 设置 require_official_api = false。"
+                    "请清理中转环境变量，或在管理员配置 C:\\ProgramData\\ClaudeWindowsGuard\\config.toml 设置 require_official_api = false。"
                 )
 
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
@@ -262,12 +317,16 @@ def _sanitize_env(cfg: dict[str, dict[str, Any]], meta: dict[str, Any]) -> dict[
     tz = str(eg.get("tz") or "") if isinstance(eg, dict) else ""
     if tz:
         env["TZ"] = tz
-    env.setdefault("LANG", "en_US.UTF-8")
-    env.setdefault("LC_ALL", "en_US.UTF-8")
+    cc = str((eg.get("cc") if isinstance(eg, dict) else "") or cfg["region"].get("expected_country") or "US").upper()
+    lang_code = panel._COMMON_LANG.get(cc, "en")
+    target_locale = f"{lang_code}_{cc}.UTF-8"
+    env["LANG"] = target_locale
+    env["LC_ALL"] = target_locale
     return env
 
 
 def run_claude(args: list[str]) -> int:
+    ensure_user_path_front()
     cfg = load_config()
     if cfg["security"].get("block_bare_flag", True) and "--bare" in args:
         print("此入口要求每条消息执行安全钩子，不支持 --bare。", file=sys.stderr)
@@ -282,7 +341,9 @@ def run_claude(args: list[str]) -> int:
         return 2
 
     if args in (["--version"], ["-v"], ["--help"], ["-h"]):
-        res = subprocess.run([str(real_cli), *args])
+        info_env = dict(os.environ)
+        info_env["DISABLE_AUTOUPDATER"] = "1"
+        res = subprocess.run([str(real_cli), *args], env=info_env)
         return res.returncode
 
     if args == ["--session-check"]:
@@ -401,12 +462,14 @@ def run_guard_cli(args: list[str]) -> int:
 
     if sub == "doctor":
         real_cli = detect_real_claude_bin()
+        path_ok, _ = ensure_user_path_front()
         fw = firewall.verify_firewall(claude_exe=real_cli)
         v2 = routing.v2rayn_state(refresh=True)
         sys_iana, sys_lang, win_tz = panel.windows_system_region()
         info = {
             "install_base": str(INSTALL_BASE),
             "real_claude_bin": str(real_cli) if real_cli else None,
+            "user_path_front": path_ok,
             "managed_settings_exists": MANAGED_SETTINGS_PATH.is_file(),
             "daemon_running": daemon_alive(),
             "windows_region": {"win_tz": win_tz, "iana_tz": sys_iana, "locale": sys_lang},

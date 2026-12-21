@@ -55,6 +55,8 @@ internal static class GuardProbe
 
     private static bool IsKernelBlockError(SocketError err)
     {
+        // Security: do NOT treat ConnectionRefused (10061, TCP RST) or ConnectionReset (10054, ICMP)
+        // as kernel-blocked — those indicate a packet escaped to a remote host/router and received a reply.
         switch (err)
         {
             case SocketError.AccessDenied:              // 10013 WSAEACCES (Windows Firewall / WFP Block)
@@ -62,7 +64,6 @@ internal static class GuardProbe
             case SocketError.HostUnreachable:           // 10065 WSAEHOSTUNREACH
             case SocketError.AddressFamilyNotSupported: // 10047 WSAEAFNOSUPPORT
             case SocketError.ProtocolNotSupported:      // 10043 WSAEPROTONOSUPPORT
-            case SocketError.ConnectionRefused:         // 10061 WSAECONNREFUSED
                 return true;
             default:
                 return false;
@@ -109,10 +110,10 @@ internal static class GuardProbe
                     {
                         // Under Windows Defender Firewall outbound block rules, UDP Send() queues
                         // the datagram and WFP silently drops it, causing Receive() to time out
-                        // (10060) or return AccessDenied (10013) / ConnectionReset (10054).
+                        // (10060) or return AccessDenied (10013). ConnectionReset (10054) comes
+                        // from ICMP Port Unreachable and is NOT treated as a local firewall block.
                         bool dropped = IsKernelBlockError(rxEx.SocketErrorCode)
-                            || rxEx.SocketErrorCode == SocketError.TimedOut
-                            || rxEx.SocketErrorCode == SocketError.ConnectionReset;
+                            || rxEx.SocketErrorCode == SocketError.TimedOut;
                         return new ProbeOutcome
                         {
                             Blocked = dropped,

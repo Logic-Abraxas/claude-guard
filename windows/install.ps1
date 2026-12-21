@@ -154,10 +154,12 @@ Copy-Item -Path (Join-Path $RepoWinDir "run_daemon.py") -Destination (Join-Path 
 Copy-Item -Path (Join-Path $RepoWinDir "run_measure.py") -Destination (Join-Path $InstallBase "run_measure.py") -Force
 Copy-Item -Path (Join-Path $RepoWinDir "firewall.ps1") -Destination (Join-Path $InstallBase "firewall.ps1") -Force
 Copy-Item -Path (Join-Path $RepoWinDir "config.example.toml") -Destination (Join-Path $InstallBase "config.example.toml") -Force
-Copy-Item -Path (Join-Path $RepoWinDir "chrome-policy.json") -Destination (Join-Path $InstallBase "chrome-policy.json") -Force
 $sysConfigPath = Join-Path $InstallBase "config.toml"
 if ($ForceConfig -or (-not (Test-Path -LiteralPath $sysConfigPath))) {
-    Copy-Item -Path (Join-Path $RepoWinDir "config.example.toml") -Destination $sysConfigPath -Force
+    $cfgRaw = Get-Content -LiteralPath (Join-Path $RepoWinDir "config.example.toml") -Raw
+    $cfgRaw = $cfgRaw -replace "(?m)^v2rayn_port\s*=\s*\d+", "v2rayn_port = $UpstreamPort"
+    $cfgRaw = $cfgRaw -replace "(?m)^guard_proxy_port\s*=\s*\d+", "guard_proxy_port = $GuardProxyPort"
+    [System.IO.File]::WriteAllText($sysConfigPath, $cfgRaw, (New-Object System.Text.UTF8Encoding($false)))
 }
 
 # 2. Compile tiny native .NET helpers via Windows built-in csc.exe
@@ -189,15 +191,17 @@ if ($LASTEXITCODE -ne 0) { throw "Failed to compile guard-probe.exe" }
 
 # 3. Write install metadata
 $meta = [ordered]@{
-    version         = "0.1.0"
-    installed_at    = (Get-Date).ToString("o")
-    install_base    = $InstallBase
-    real_claude_bin = $realClaude
-    python_exe      = $realPython
-    probe_exe       = (Join-Path $BinDir "guard-probe.exe")
-    gate_client_exe = (Join-Path $BinDir "gate-client.exe")
-    upstream_port   = $UpstreamPort
+    version          = "0.2.0"
+    installed_at     = (Get-Date).ToString("o")
+    install_base     = $InstallBase
+    real_claude_bin  = $realClaude
+    python_exe       = $realPython
+    probe_exe        = (Join-Path $BinDir "guard-probe.exe")
+    gate_client_exe  = (Join-Path $BinDir "gate-client.exe")
+    upstream_port    = $UpstreamPort
     guard_proxy_port = $GuardProxyPort
+    gate_port        = 18411
+    doh_port         = 18053
 }
 $metaJson = $meta | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText((Join-Path $InstallBase "install-meta.json"), $metaJson, (New-Object System.Text.UTF8Encoding($false)))
@@ -230,8 +234,10 @@ if (-not $SkipTask) {
     Write-Output "==> Registering logon Scheduled Task '$TaskName'..."
     try {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+        $pythonw = Join-Path (Split-Path -Parent $realPython) "pythonw.exe"
+        $taskPython = if (Test-Path -LiteralPath $pythonw) { $pythonw } else { $realPython }
         $taskAction = New-ScheduledTaskAction `
-            -Execute $realPython `
+            -Execute $taskPython `
             -Argument ("-I `"" + (Join-Path $InstallBase "run_daemon.py") + "`"") `
             -WorkingDirectory $InstallBase
         $taskTrigger = New-ScheduledTaskTrigger -AtLogOn

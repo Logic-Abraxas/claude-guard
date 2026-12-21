@@ -59,10 +59,9 @@ async def run_daemon() -> int:
         host = words[1].split(b":")[0].decode("ascii", "ignore").lower()
         if not host or not re.search(r"[a-z]", host):
             return False
-        # Allow bootstrap DoH endpoint always; allow probe domains ONLY during an active gate check.
-        if host == "cloudflare-dns.com":
-            return True
-        if host in ("www.cloudflare.com", "ipwho.is") and monitor.lock.locked():
+        # Allow trace probe domain ONLY during an active gate check (resolver and ipwho.is
+        # talk directly to the verified upstream proxy and never need port 18960 bypass).
+        if host == "www.cloudflare.com" and monitor.lock.locked():
             return True
 
         age = time.monotonic() - monitor.checked

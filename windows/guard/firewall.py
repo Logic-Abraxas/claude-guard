@@ -64,12 +64,12 @@ def is_service_running(service_name: str) -> bool:
 
 def parse_firewall_rule_string(raw: str) -> dict[str, Any]:
     """Parse a Windows Firewall registry rule payload (v2.xx|Action=Block|Active=TRUE|...)."""
-    parsed: dict[str, Any] = {"RA4": [], "RA6": [], "RPort": []}
+    parsed: dict[str, Any] = {"RA4": [], "RA6": [], "RPort": [], "Profile": []}
     for token in raw.split("|"):
         if "=" not in token:
             continue
         k, v = token.split("=", 1)
-        if k in ("RA4", "RA6", "RPort"):
+        if k in ("RA4", "RA6", "RPort", "Profile"):
             parsed[k].append(v)
         else:
             parsed[k] = v
@@ -175,12 +175,21 @@ def _rule_matches_program(rule: dict[str, Any], target_exe: Path) -> bool:
     return normalize_win_path(expanded) == normalize_win_path(target_exe)
 
 
+def _covers_all_profiles(rule: dict[str, Any]) -> bool:
+    """Ensure rule applies to Any profile (omitted Profile=) or all of Domain, Private, Public."""
+    profs = {str(p).strip().lower() for p in (rule.get("Profile") or []) if str(p).strip()}
+    if not profs or "any" in profs:
+        return True
+    return {"domain", "private", "public"}.issubset(profs)
+
+
 def verify_target_rules(rules: list[dict[str, Any]], target_exe: Path, upstream_port: int) -> dict[str, Any]:
     active_block_out = [
         r for r in rules
         if r.get("Action") == "Block"
         and str(r.get("Active", "")).upper() == "TRUE"
         and str(r.get("Dir", "")).lower() == "out"
+        and _covers_all_profiles(r)
         and _rule_matches_program(r, target_exe)
     ]
 

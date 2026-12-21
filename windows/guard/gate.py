@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import sys
 import time
 from typing import Any
@@ -247,7 +248,7 @@ class Monitor:
                 return
             if action.startswith("shutdown "):
                 tok = action.split(" ", 1)[1].strip()
-                if self.shutdown_token and tok == self.shutdown_token:
+                if self.shutdown_token and secrets.compare_digest(tok, self.shutdown_token):
                     w.write(b'{"ok":true,"stopping":true}\n')
                     await w.drain()
                     if self.shutdown_cb:

@@ -8,9 +8,8 @@ internal static class ClaudeShim
 {
     private static string ResolveInstallBase()
     {
-        string envBase = Environment.GetEnvironmentVariable("CLAUDE_GUARD_HOME");
-        if (!string.IsNullOrWhiteSpace(envBase) && Directory.Exists(envBase))
-            return envBase.Trim();
+        // Security: never trust CLAUDE_GUARD_HOME from untrusted caller environment;
+        // derive the admin-protected install directory strictly from this shim's own path.
         string exeDir = AppDomain.CurrentDomain.BaseDirectory;
         DirectoryInfo parent = Directory.GetParent(exeDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         if (parent != null && Directory.Exists(Path.Combine(parent.FullName, "guard")))
@@ -18,11 +17,58 @@ internal static class ClaudeShim
         return @"C:\ProgramData\ClaudeWindowsGuard";
     }
 
+    private static string UnescapeJson(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        StringBuilder sb = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '\\' && i + 1 < s.Length)
+            {
+                char n = s[++i];
+                switch (n)
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case '/': sb.Append('/'); break;
+                    case 'b': sb.Append('\b'); break;
+                    case 'f': sb.Append('\f'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 < s.Length)
+                        {
+                            string hex = s.Substring(i + 1, 4);
+                            int code;
+                            if (int.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out code))
+                            {
+                                sb.Append((char)code);
+                                i += 4;
+                                break;
+                            }
+                        }
+                        sb.Append("\\u");
+                        break;
+                    default:
+                        sb.Append(n);
+                        break;
+                }
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.ToString();
+    }
+
     private static string ReadJsonString(string json, string key)
     {
         Match m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
         if (!m.Success) return null;
-        return Regex.Unescape(m.Groups[1].Value);
+        return UnescapeJson(m.Groups[1].Value);
     }
 
     private static string ResolvePython(string installBase)
@@ -102,9 +148,8 @@ internal static class ClaudeShim
             UseShellExecute = false,
             WorkingDirectory = Environment.CurrentDirectory
         };
-        psi.EnvironmentVariables["PYTHONPATH"] = installBase;
         psi.EnvironmentVariables["PYTHONUTF8"] = "1";
-        psi.EnvironmentVariables["CLAUDE_GUARD_HOME"] = installBase;
+        psi.EnvironmentVariables.Remove("CLAUDE_GUARD_HOME");
 
         try
         {

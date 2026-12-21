@@ -9,9 +9,26 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-INSTALL_BASE = Path(os.environ.get("CLAUDE_GUARD_HOME") or r"C:\ProgramData\ClaudeWindowsGuard")
+def _resolve_install_base() -> Path:
+    # Security: derive install base strictly from the code's own location or the
+    # admin-protected ProgramData path — never from untrusted CLAUDE_GUARD_HOME env.
+    pkg_parent = Path(__file__).resolve().parent.parent
+    if (pkg_parent / "install-meta.json").is_file():
+        return pkg_parent
+    return Path(r"C:\ProgramData\ClaudeWindowsGuard")
+
+
+INSTALL_BASE = _resolve_install_base()
 MANAGED_SETTINGS_PATH = Path(r"C:\Program Files\ClaudeCode\managed-settings.json")
 FIREWALL_GROUP = "Claude Windows Guard"
+
+# Only non-security user preferences may be overridden by user-writable
+# %LOCALAPPDATA%\ClaudeWindowsGuard\config.toml. Security policy ([security])
+# and local daemon ports belong exclusively to admin-protected ProgramData.
+_USER_OVERRIDABLE_KEYS: dict[str, frozenset[str]] = {
+    "proxy": frozenset({"strict_v2rayn", "v2rayn_port", "v2rayn_dir"}),
+    "region": frozenset({"expected_country", "auto_sync_timezone"}),
+}
 
 DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
     "proxy": {
@@ -226,33 +243,46 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return out
 
 
+def _filter_user_overrides(parsed: dict[str, Any]) -> dict[str, Any]:
+    filtered: dict[str, Any] = {}
+    for sec, allowed in _USER_OVERRIDABLE_KEYS.items():
+        raw_sec = parsed.get(sec)
+        if isinstance(raw_sec, dict):
+            kept = {k: v for k, v in raw_sec.items() if k in allowed}
+            if kept:
+                filtered[sec] = kept
+    return filtered
+
+
 def load_config() -> dict[str, dict[str, Any]]:
     cfg = _deep_merge(DEFAULT_CONFIG, {})
-    for candidate in (
-        INSTALL_BASE / "config.toml",
-        user_state_dir() / "config.toml",
-    ):
-        if candidate.is_file():
-            try:
-                parsed = parse_simple_toml(candidate.read_text(encoding="utf-8-sig"))
-                if isinstance(parsed, dict):
-                    cfg = _deep_merge(cfg, parsed)
-            except OSError:
-                pass
+    # 1. Admin-protected system config (full control over [proxy], [region], [security])
+    sys_cfg = INSTALL_BASE / "config.toml"
+    if sys_cfg.is_file():
+        try:
+            parsed = parse_simple_toml(sys_cfg.read_text(encoding="utf-8-sig"))
+            if isinstance(parsed, dict):
+                cfg = _deep_merge(cfg, parsed)
+        except OSError:
+            pass
 
-    # Environment variable overrides (highest precedence)
+    # 2. User-level config (restricted to safe preferences; cannot weaken [security] or hijack daemon ports)
+    user_cfg = user_state_dir() / "config.toml"
+    if user_cfg.is_file():
+        try:
+            parsed = parse_simple_toml(user_cfg.read_text(encoding="utf-8-sig"))
+            if isinstance(parsed, dict):
+                cfg = _deep_merge(cfg, _filter_user_overrides(parsed))
+        except OSError:
+            pass
+
+    # 3. Safe per-session environment overrides (never weaken [security] or redirect daemon ports)
     if os.environ.get("CLAUDE_GUARD_ALLOW_OTHER_PROXY", "").strip() == "1":
         cfg["proxy"]["strict_v2rayn"] = False
     if os.environ.get("CLAUDE_V2RAYN_DIR", "").strip():
         cfg["proxy"]["v2rayn_dir"] = os.environ["CLAUDE_V2RAYN_DIR"].strip()
-    if os.environ.get("CLAUDE_GUARD_PROXY_PORT", "").strip().isdigit():
-        cfg["proxy"]["guard_proxy_port"] = int(os.environ["CLAUDE_GUARD_PROXY_PORT"])
-    if os.environ.get("CLAUDE_GUARD_GATE_PORT", "").strip().isdigit():
-        cfg["proxy"]["gate_port"] = int(os.environ["CLAUDE_GUARD_GATE_PORT"])
     if os.environ.get("CLAUDE_GUARD_EXPECTED_COUNTRY", "").strip():
         cfg["region"]["expected_country"] = os.environ["CLAUDE_GUARD_EXPECTED_COUNTRY"].strip().upper()
-    if os.environ.get("CLAUDE_GUARD_ALLOW_CUSTOM_API", "").strip() == "1":
-        cfg["security"]["require_official_api"] = False
     return cfg
 
 

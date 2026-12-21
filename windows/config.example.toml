@@ -1,6 +1,8 @@
-# Claude Windows Guard configuration template
-# Copy to %LOCALAPPDATA%\ClaudeWindowsGuard\config.toml (user override)
-# or C:\ProgramData\ClaudeWindowsGuard\config.toml (system default).
+# Claude Guard (Windows) configuration template
+# System default (Admin-protected): C:\ProgramData\ClaudeWindowsGuard\config.toml
+# User override (non-security preferences only): %LOCALAPPDATA%\ClaudeWindowsGuard\config.toml
+# Note: [security] flags and local guard daemon ports can ONLY be modified in the
+# Admin-protected ProgramData config.toml to prevent unprivileged policy bypass.
 
 [proxy]
 # Enforce v2rayN (port 10808 + TUN enabled & connected + Global routing).
@@ -9,7 +11,7 @@ strict_v2rayn = true
 v2rayn_port = 10808
 # Optional explicit v2rayN directory (leave empty for automatic discovery)
 v2rayn_dir = ""
-# Local guard proxy / monitor / DoH resolver endpoints
+# Local guard proxy / monitor / DoH resolver endpoints (Admin-only in ProgramData)
 guard_proxy_port = 18960
 gate_port = 18411
 doh_address = "127.0.0.1"
@@ -20,10 +22,11 @@ doh_port = 18053
 expected_country = "US"
 # Automatically run `tzutil /s` when Windows timezone differs from exit IP timezone
 auto_sync_timezone = false
-# Maximum allowed UTC clock skew against remote HTTP Date header (seconds)
+# Maximum allowed UTC clock skew against remote HTTP Date header (seconds, Admin-only)
 max_clock_skew_sec = 60
 
 [security]
+# Admin-only section (ignored if placed in user-writable %LOCALAPPDATA%\ClaudeWindowsGuard\config.toml)
 # Block third-party / relay ANTHROPIC_BASE_URL overrides (enforce official Anthropic API)
 require_official_api = true
 # Reject --bare so UserPromptSubmit hooks cannot be bypassed
