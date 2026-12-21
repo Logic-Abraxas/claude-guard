@@ -288,6 +288,11 @@ claude update
   * 系统时区会自动更新，但某旧项目若曾在 `~/.local/state/claude-session-regions/<hash>/preferences.json` 固化过旧的 `browser` 时区，可在交互式启动菜单中选择“将本项目的浏览器时区与语言对齐”，或删除对应 `preferences.json` 后重新启动 `claude`。
 * **Q4：我的本地代理端口不是 `10808` 或 `6960`**
   * 只要你在 Windows 系统中开启了系统代理，`routing.py` 会通过注册表自动发现该本地回环端口；也可按需修改 `/usr/local/lib/claude-dns-guard/project/routing.py` 与 `/usr/local/lib/claude-dns-guard/resolver.py` 中的默认端口列表。
+* **Q5：`v2rayN` 界面明明开启了 TUN 模式，但第 13 项仍报 `Windows TUN 网卡(singbox_tun)未连接`**
+  * 这通常说明 `sing-box` 在创建 TUN 网卡时崩溃退出了（v2rayN 界面上的 TUN 开关不会自动弹回，可在 `netsh interface show interface` 中确认是否存在 `singbox_tun`）。
+  * **最常见根因（IP 冲突）**：旧版 `v2rayN`（如 `7.10.x`）将 TUN IPv4 固定为 `172.18.0.1/30`，而 Windows Hyper-V 的 `vEthernet (Default Switch)` 每次开机都会在 `172.16.0.0/12` 中随机抽签分配网段；一旦抽中 `172.18.0.1/20`，`sing-box` 就会因地址冲突（`The object already exists`）静默退出。
+  * **永久解法（推荐）**：升级至 **`v2rayN >= 7.24`**（已支持自定义 TUN IPv4 地址），在 **设置 → 参数设置 → TUN 模式设置** 中将 **IPv4 地址** 改为 `10.1.0.1/30`（或 `192.168.100.1/30`，彻底避开 `172.16–31.x.x`），并保持 `EnableLegacyProtect` 开启（使 TUN 网卡名维持为 `singbox_tun`）。本守卫的 `routing.py` 已同时兼容旧版 `RoutingIndexId` 与 `v2rayN 7.25+` 的 `RoutingItem.IsActive` 路由存储格式。
+  * **临时解法**：若暂不升级，可在 Windows 管理员 PowerShell 中重启 HNS（`net stop hns && net start hns`）让 `Default Switch` 重新随机分配网段，确认其不再占用 `172.18.x.x` 后重新开关一次 v2rayN TUN 模式。
 
 ---
 

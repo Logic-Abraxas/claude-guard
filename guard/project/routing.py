@@ -229,11 +229,18 @@ def _v2rayn_state_locked(now):
     routing_id = str((cfg.get("RoutingBasicItem") or {}).get("RoutingIndexId") or "")
 
     db_path = vdir / "guiConfigs/guiNDB.db"
-    if routing_id and db_path.is_file():
+    if db_path.is_file():
         try:
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
             try:
-                row = con.execute("SELECT Remarks FROM RoutingItem WHERE Id = ?", (routing_id,)).fetchone()
+                row = None
+                if routing_id:
+                    row = con.execute("SELECT Remarks FROM RoutingItem WHERE Id = ?", (routing_id,)).fetchone()
+                if not row:
+                    try:
+                        row = con.execute("SELECT Remarks FROM RoutingItem WHERE IsActive = 1 LIMIT 1").fetchone()
+                    except sqlite3.Error:
+                        row = None
                 if row and row[0]:
                     info["routing"] = str(row[0])
             finally:
