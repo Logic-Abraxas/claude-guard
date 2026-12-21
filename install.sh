@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Claude WSL Guard Installer
+# Claude Guard (WSL2 / Ubuntu) Installer
 # Installs the cgroup/netns/bubblewrap/seccomp/DoH/region-sync/13-point-gate guard for Claude Code CLI on WSL2 Ubuntu.
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -376,7 +376,7 @@ fi
 
 echo ""
 echo "============================================================"
-echo "Claude WSL Guard installation complete!"
+echo "Claude Guard (WSL2 / Ubuntu) installation complete!"
 echo "============================================================"
 if [[ "$WSL_CONF_CHANGED" == "1" ]]; then
   echo "NOTE: /etc/wsl.conf was updated (systemd=true, useWindowsTimezone=false)."

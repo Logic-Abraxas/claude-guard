@@ -1,6 +1,6 @@
-# Claude WSL Guard
+# Claude Guard
 
-面向 **WSL2 Ubuntu** 环境的 **Claude Code CLI 全链路网络隔离、区域对齐与实时合规门禁系统**（Fail-Closed 设计：任意核心条件不满足即自动阻断发消息与模型 API 出站，杜绝裸连与泄漏）。
+面向 **WSL2 / Ubuntu Linux** 与 **Windows 10 / 11 原生环境** 的 **Claude Code CLI 跨平台全链路网络隔离、区域对齐与 13 项实时合规门禁系统**（Fail-Closed 设计：双端共用同一套 13 项合规模型，任意核心条件不满足即自动阻断启动、阻断发消息与阻断模型 API 出站，杜绝裸连与泄漏）。
 
 <p align="center">
   <img src="assets/claude-ojousama-ban.png" width="380" alt="Claude大小姐-封号信" />
@@ -8,6 +8,22 @@
 <p align="center">
   <em>为了尽量少收到大小姐的这封信，于是有了这个项目。</em>
 </p>
+
+---
+
+## 双平台架构总览（WSL2/Linux & Windows 原生）
+
+| 维度 | WSL2 / Ubuntu Linux（根目录 `install.sh`） | Windows 10 / 11 原生（[`windows/`](windows/README.md)） |
+|---|---|---|
+| **内核级隔离与出站封锁** | `claudedns.slice` cgroup + `unshare --net` 无公网路由 + `bwrap` 沙箱 + `libseccomp` + `iptables/ip6tables-legacy` | Windows Defender Firewall (WFP) 进程级出站封锁（真实 `claude.exe` 与 `guard-probe.exe` 阻断全部非回环 IPv4 与 100% IPv6）+ `Job Object` 生命周期托管 |
+| **强制入口锁定** | `~/.local/bin/claude` + `~/.npm-global/bin/claude` 双软链至 `/usr/local/lib/claude-dns-guard/entry`（自动自愈重锁） | `C:\ProgramData\ClaudeWindowsGuard\bin\claude.exe`（Admin 只读 ACL）前置用户 `PATH`（升级自动重锁） |
+| **本地加密 DoH 解析** | `127.66.0.53:53`（`claude-doh.service` + 沙箱 `/etc/resolv.conf` 覆盖） | `127.0.0.1:18053`（单实例后台 `ResilientUdpServer` + TCP DoH，免疫 WinError 10054） |
+| **本地授权 HTTPS 代理** | `127.0.0.1:6960` → UDS `/run/claude-bridge`（192 位随机 `GUARD AUTH` 鉴权） | `127.0.0.1:18960`（SSRF 防护 + 仅允许公网域名 `:443` + `<1ms` 热路径门禁） |
+| **托管硬门禁策略** | `/etc/claude-code/managed-settings.json`（只读挂载） | `C:\Program Files\ClaudeCode\managed-settings.json`（Admin 只读 ACL + 原生 `<15ms` `gate-client.exe`） |
+| **13 项合规模型** | 全部 13 项一致（启动前阻断 + 发消息 `UserPromptSubmit` 阻断 + 全域出站阻断） | 全部 13 项一致（含 `guard-probe.exe` 内核封锁实测；详文档见 [`windows/README.md`](windows/README.md)） |
+| **一键安装 / 卸载** | `sudo ./install.sh --install-deps` / `sudo ./uninstall.sh` | 管理员 PowerShell：`.\windows\install.ps1` / `.\windows\uninstall.ps1` |
+
+> **快速入口**：如果你要在 **Windows 10 / 11 原生 PowerShell / CMD** 中直接使用 Claude Code CLI（不经 WSL2），请直接查看 **[Windows 原生版完整安装与运维文档（`windows/README.md`）](windows/README.md)**。下文详细介绍 WSL2 / Ubuntu 版与双端共用的 13 项安全门禁。
 
 ---
 
@@ -87,12 +103,15 @@
 ## 仓库目录结构
 
 ```text
-claude-wsl-guard/
-├── README.md                          # 本文档（含实机演示、手动安装与 AI Agent 安装提示词）
+claude-guard/
+├── README.md                          # 总览文档（双平台架构对比、WSL2/Linux 指南、AI Agent 提示词与排障）
 ├── assets/                            # README 展示用梗图与实机运行截图
-├── install.sh                         # 一键安装脚本（自动适配用户名/UID/真实 claude 路径）
-├── uninstall.sh                       # 完整卸载与规则清理脚本
-├── guard/                             # 安装至 /usr/local/lib/claude-dns-guard/
+├── .github/workflows/ci.yml           # Linux + Windows 双平台 CI（单元测试、C# 编译与脚本语法检查）
+├── tests/                             # Linux / 跨平台 13 项一致性单元测试
+│   └── test_linux_guard.py
+├── install.sh                         # WSL2 / Ubuntu 一键安装脚本（自动适配用户名/UID/真实 claude 路径）
+├── uninstall.sh                       # WSL2 / Ubuntu 完整卸载与规则清理脚本
+├── guard/                             # WSL2 / Ubuntu 守卫源码（安装至 /usr/local/lib/claude-dns-guard/）
 │   ├── entry                          # ~/.local/bin/claude 指向的入口脚本（systemd-run slice）
 │   ├── launch                         # cgroup 与 inode 校验启动器
 │   ├── rules                          # iptables-legacy / ip6tables-legacy cgroup 防火墙规则脚本
@@ -106,7 +125,7 @@ claude-wsl-guard/
 │       ├── outer.py                   # 宿主侧编排：目录校验、区域对齐、bridge、unshare+bwrap
 │       ├── inner.py                   # 沙箱内编排：Seccomp、代理授权、DoH、browser、monitor
 │       ├── bridge.py                  # 沙箱内外 UNIX socket 代理桥接与故障断网自检
-│       ├── routing.py                 # 代理自动探测、公网 IPv4 A 记录 DoH 解析、防 SSRF
+│       ├── routing.py                 # 代理自动探测、v2rayN 7.10~7.25+ 路由/TUN 校验、DoH A 记录解析
 │       ├── browser.py                 # 二级沙箱无头 Chrome broker（字体隔离、定位拒绝、WebRTC/时区语言校验）
 │       ├── chrome-policy.json         # 无头 Chrome 托管策略（拒绝定位、禁用非代理 WebRTC UDP、关闭翻译/云拼写）
 │       ├── fonts.conf                 # 无头 Chrome 精简 Latin-only Fontconfig 配置（屏蔽宿主 CJK 字体）
@@ -122,10 +141,21 @@ claude-wsl-guard/
 │       ├── peer.py                    # 宿主侧白名单多 AI Broker（受控调度 codex / agy，自动入 app.slice）
 │       ├── peer-cli                   # 沙箱内轻量桥接客户端（挂载为 /opt/claude/codex 与 /opt/claude/agy）
 │       ├── hosts / passwd / group     # 沙箱最小化系统文件
-└── system/                            # 系统集成模板
-    ├── claude-distro-locale.sh        # -> /etc/profile.d/claude-distro-locale.sh
-    ├── claude-distro-region.sudoers   # -> /etc/sudoers.d/claude-distro-region
-    └── wsl.conf.snippet               # -> /etc/wsl.conf 所需配置参考
+├── system/                            # WSL2 / Ubuntu 系统集成模板
+│   ├── claude-distro-locale.sh        # -> /etc/profile.d/claude-distro-locale.sh
+│   ├── claude-distro-region.sudoers   # -> /etc/sudoers.d/claude-distro-region
+│   └── wsl.conf.snippet               # -> /etc/wsl.conf 所需配置参考
+└── windows/                           # Windows 10 / 11 原生守卫（完整文档见 windows/README.md）
+    ├── README.md                      # Windows 原生版架构、安装、运维与卸载文档
+    ├── install.ps1 / uninstall.ps1    # 管理员一键安装/卸载脚本（NTFS ACL、WFP 防火墙、计划任务）
+    ├── firewall.ps1                   # Windows Defender Firewall (WFP) 进程级出站封锁规则管理
+    ├── verify-firewall.ps1            # Windows 全量实机防火墙与断线 Fail-Closed 验收套件
+    ├── config.example.toml            # 管理员/用户分级配置模板
+    ├── managed-settings.json          # 官方托管策略（-> C:\Program Files\ClaudeCode\managed-settings.json）
+    ├── src/                           # 原生 .NET 轻量组件（ClaudeShim.cs / GateClient.cs / GuardProbe.cs）
+    ├── bin/                           # CMD / PowerShell / Git Bash 兼容入口包装器
+    ├── guard/                         # Windows 守卫 Python 核心模块（纯标准库，零 pip 依赖）
+    └── tests/test_guard_unit.py       # Windows 守卫离线单元测试
 ```
 
 ---
@@ -161,8 +191,8 @@ claude-wsl-guard/
 ### 第二步：克隆并运行一键安装脚本
 
 ```bash
-git clone https://github.com/Logic-Abraxas/claude-wsl-guard.git
-cd claude-wsl-guard
+git clone https://github.com/Logic-Abraxas/claude-guard.git
+cd claude-guard
 sudo ./install.sh --install-deps
 ```
 
@@ -222,19 +252,23 @@ UDP/WebRTC: 公网 UDP(NTP/STUN) 已阻断 · WebRTC ICE srflx=0, 非回环=0, �
 
 ## AI Agent 辅助安装提示词
 
-如果你希望让终端里的 AI Agent（如 Codex CLI、Claude Code、Antigravity CLI、Cursor Agent 等）帮你自动完成环境检查、安装、配置与 12 项校验，直接复制下方整段提示词发给它即可：
+如果你希望让终端里的 AI Agent（如 Codex CLI、Claude Code、Antigravity CLI、Cursor Agent 等）帮你自动完成环境检查、安装、配置与 13 项校验，直接复制下方整段提示词发给它即可：
 
 ````markdown
-请帮我在当前 WSL2 Ubuntu 环境中部署并验证开源项目 `https://github.com/Logic-Abraxas/claude-wsl-guard.git`（Claude Code CLI 守卫、隔离、区域对齐与 12 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请严格按以下步骤执行，遇到需要 `sudo` 权限或重启 WSL 时明确告知我：
+请帮我在当前环境（WSL2 Ubuntu 或 Windows 10/11 原生）中部署并验证开源项目 `https://github.com/Logic-Abraxas/claude-guard.git`（Claude Code CLI 跨平台守卫、隔离、区域对齐与 13 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请先判断当前操作系统，再严格按对应平台步骤执行，遇到需要 `sudo` / 管理员权限或重启 WSL 时明确告知我：
+
+- **若为 Windows 10/11 原生 PowerShell**：请完整阅读仓库中的 `windows/README.md`，确认官方原生 `claude.exe`、Python 3.9+、Chrome/Edge 与美国节点代理已就绪后，提示我以管理员身份运行 `windows/install.ps1`，并执行 `claude --session-check`、`claude-guard doctor` 与 `windows/verify-firewall.ps1` 完成全部验收。
+
+- **若为 WSL2 Ubuntu**：请按以下步骤执行：
 
 1. **环境预检（先查再装）**
    - 确认当前处于 WSL2 Ubuntu，并检查 `systemd` 是否为 PID 1（`[ -d /run/systemd/system ]`）以及 `/etc/wsl.conf` 中是否包含 `[boot] systemd=true` 和 `[time] useWindowsTimezone=false`。
-   - 检查本机代理是否可达（Windows 系统代理、`127.0.0.1:10808` v2rayN 或 `127.0.0.1:6960` Stashbox），并通过代理探测当前出口 IP 与国家码，确认出口为美国（`US`）；若不是 `US` 或代理未连通，先暂停并提醒我切换代理。
+   - 检查本机代理是否可达（`127.0.0.1:10808` v2rayN TUN+全局，或 Windows 系统代理 / Stashbox），并通过代理探测当前出口 IP 与国家码，确认出口为美国（`US`）；若不是 `US` 或代理未连通，先暂停并提醒我切换代理。
    - 检查真实 Claude Code CLI 是否已安装（不要把 `~/.local/bin/claude` 软链误判为真实二进制）；若尚未安装，按官方方式通过 `npm`（配置 `prefix=~/.npm-global`）安装最新版 `@anthropic-ai/claude-code`。
    - 检查 `/opt/google/chrome/chrome` 是否存在；若不存在，通过代理下载官方 `google-chrome-stable_current_amd64.deb` 并安装。
 
 2. **拉取仓库并执行安装**
-   - 将 `https://github.com/Logic-Abraxas/claude-wsl-guard.git` 克隆到本地合适目录（如 `~/claude-wsl-guard`；若已存在则 `git pull` 更新）。
+   - 将 `https://github.com/Logic-Abraxas/claude-guard.git` 克隆到本地合适目录（如 `~/claude-guard`；若已存在则 `git pull` 更新）。
    - 执行 `sudo ./install.sh --install-deps`（若真实 Claude 路径非默认位置，显式传 `--claude-bin <路径>`）。
    - 严禁清空我原有的 `iptables` / `ip6tables` 规则，严禁覆盖我的其他 WSL 配置或 Codex CLI 配置。
 
@@ -298,9 +332,13 @@ claude update
 
 ## 卸载方式
 
+**WSL2 / Ubuntu**：
+
 ```bash
-cd claude-wsl-guard
+cd claude-guard
 sudo ./uninstall.sh
 ```
 
 卸载脚本会停止并禁用 `claude-dns-guard.service` 与 `claude-doh.service`，仅精准移除带有 `claude-dns-guard` 注释的防火墙规则（不影响其他规则），并清理 `/usr/local/lib/claude-dns-guard`、systemd unit、sudoers 白名单、`profile.d` 脚本与 `~/.local/bin/claude` 软链。
+
+**Windows 10 / 11 原生**：在管理员 PowerShell 中运行 `.\windows\uninstall.ps1`（详见 [`windows/README.md`](windows/README.md)）。

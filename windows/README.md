@@ -1,4 +1,6 @@
-# Claude Windows Guard
+# Claude Guard — Windows 原生版
+
+> 返回项目总览与 WSL2 / Ubuntu 文档：[../README.md](../README.md)
 
 面向 **Windows 10 / 11 原生环境** 的 **Claude Code CLI 全链路网络隔离、防火墙内核锁死、区域对齐与 13 项实时合规门禁系统**（Fail-Closed 设计：与 WSL2/Ubuntu 侧共用同一套 13 项合规模型，任意核心条件不满足即直接阻断启动、阻断发消息与阻断模型 API 出站，杜绝裸连与泄漏）。
 
@@ -21,9 +23,14 @@
    * **本地授权 HTTPS 代理网关 + 加密 DoH 解析器**：
      * 单例后台守护服务（支持多终端并行开多个 `claude` 会话）监听 `127.0.0.1:18960`（HTTPS `CONNECT` 代理）、`127.0.0.1:18053`（本地加密 DoH 解析器，避开 `sing-box StrictRoute` 与系统 `Dnscache` 的 53 端口冲突，经 `cloudflare-dns.com` 解析）与 `127.0.0.1:18411`（13 项门禁 RPC）；
      * 仅允许 `CONNECT <公网域名>:443`，拒绝纯 IP、非 443 端口、`.localhost`/`.local`/`.internal`、本机网段与 `169.254.169.254`；每次外部出站执行 `<1ms` 热路径 `authorize()`，异常立即返回 `403 Guard blocked`，上游故障绝不回退直连（`outage_check()` 实测验证）。
+   * **强制信任边界与配置分级**：
+     * 原生 `claude.exe` shim 与 `gate-client.exe` 均仅从自身所在的管理员受控目录（`C:\ProgramData\ClaudeWindowsGuard`）定位运行脚本和 `install-meta.json`，忽略不可信的 `CLAUDE_GUARD_HOME` / `CLAUDE_GUARD_GATE_PORT` 等环境变量，防止环境变量劫持或伪造门禁端口；
+     * `[security]` 策略（防火墙强制、禁用 `--bare`、强制官方 API）与本地守护端口仅允许由管理员受控的 `C:\ProgramData\ClaudeWindowsGuard\config.toml` 控制，用户可写的 `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` 无法削弱安全策略或劫持端口；
+     * 每次 `claude` 启动及 `claude update` 后自动免管理员重新锁定 `HKCU:\Environment\Path` 首位，防止官方安装器覆盖入口优先级。
 3. **强制 v2rayN（TUN + 全局）校验与多代理配置扩展**
    * 默认严格锁定 `v2rayN`（本地端口监听 + `TunModeItem.EnableTun=true` + Windows `singbox_tun` 已连接 + `guiNDB.db` 当前路由为 `全局/Global`，兼容 `v2rayN 7.25+` 的 `IsActive` 存储格式）；
-   * 支持通过 `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` 或 `CLAUDE_GUARD_ALLOW_OTHER_PROXY=1` 放开其他本地代理（如 Clash/Mihomo/系统代理）。
+   * 支持通过 `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` 或 `CLAUDE_GUARD_ALLOW_OTHER_PROXY=1` 放开其他本地代理（如 Clash/Mihomo/系统代理）；
+   * 若遇 v2rayN TUN 开关开启但 `singbox_tun` 未连接，建议升级至 `v2rayN >= 7.24` 并将 TUN IPv4 改为 `10.1.0.1/30`，以永久避开 Windows Hyper-V `Default Switch` 随机占用 `172.18.0.1/20` 的冲突。
 4. **Windows 时区/语言对齐、无头 Chrome WebRTC 防泄露与 DNS 出口归属核验**
    * 通过无头 Chrome/Edge（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--enforce-webrtc-ip-permission-check`、`--proxy-server=http://127.0.0.1:18960`）实测 JS 时区、`navigator.language`/`languages`、定位权限 `denied`、WebRTC ICE `srflx=0` & `non_loopback=0` 以及宿主/终端/浏览器三端美国出口 IP 一致性；
    * 通过 `127.0.0.1:18053` 查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口与代理出口归属地均为 `US`；
@@ -51,7 +58,8 @@
 在 **管理员 PowerShell** 中进入仓库 `windows/` 目录执行：
 
 ```powershell
-cd C:\Users\<你的用户名>\claude-wsl-guard\windows
+git clone https://github.com/Logic-Abraxas/claude-guard.git
+cd claude-guard\windows
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 

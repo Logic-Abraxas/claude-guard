@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  linux:
+    name: Linux / WSL2 Guard & Cross-Platform Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Bash syntax check
+        run: |
+          bash -n install.sh uninstall.sh guard/entry guard/launch guard/rules guard/project/network guard/project/distro-region windows/bin/claude
+      - name: Python syntax check (Linux & Windows modules)
+        run: |
+          python3 -m py_compile guard/resolver.py guard/project/*.py windows/guard/*.py windows/run_*.py tests/*.py windows/tests/*.py
+      - name: Run Linux & cross-platform parity unit tests
+        run: |
+          python3 -m unittest discover -s tests -v
+      - name: Run Windows offline unit tests on Linux
+        run: |
+          python3 -m unittest discover -s windows/tests -v
+
+  windows:
+    name: Windows Native Guard Build & Unit Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile native C# helpers with /warnaserror
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\csc-out" -Force | Out-Null
+          foreach ($src in @("ClaudeShim.cs", "GateClient.cs", "GuardProbe.cs")) {
+            $out = Join-Path "$env:RUNNER_TEMP\csc-out" ($src -replace '\.cs$', '.exe')
+            & $csc /nologo /warnaserror /optimize+ /target:exe "/out:$out" "windows/src/$src"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: PowerShell syntax check
+        shell: pwsh
+        run: |
+          $files = @(
+            "windows/install.ps1",
+            "windows/uninstall.ps1",
+            "windows/firewall.ps1",
+            "windows/verify-firewall.ps1",
+            "windows/bin/claude.ps1",
+            "windows/bin/claude-guard.ps1"
+          )
+          $errs = 0
+          foreach ($f in $files) {
+            $tokens = $null; $pe = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$pe)
+            if ($pe.Count -gt 0) {
+              Write-Error "Parse error in $f : $($pe | Out-String)"
+              $errs++
+            }
+          }
+          if ($errs -gt 0) { exit 1 }
+      - name: Run Windows Guard unit tests
+        run: |
+          python -m unittest discover -s windows/tests -v

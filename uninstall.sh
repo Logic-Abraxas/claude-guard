@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Claude WSL Guard Uninstaller
+# Claude Guard (WSL2 / Ubuntu) Uninstaller
 # Cleanly removes systemd services, cgroup firewall rules, wrapper symlink, and guard files.
 
 INSTALL_BASE="/usr/local/lib/claude-dns-guard"
@@ -59,5 +59,5 @@ if [[ -L "$LINK_PATH" && "$(readlink "$LINK_PATH")" == "$INSTALL_BASE/entry" ]];
 fi
 
 echo ""
-echo "Claude WSL Guard has been uninstalled."
+echo "Claude Guard (WSL2 / Ubuntu) has been uninstalled."
 echo "Note: /etc/wsl.conf, ~/.local/share/claude-project-homes, and ~/.local/state/claude-session-regions were preserved."
