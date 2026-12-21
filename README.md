@@ -1,8 +1,8 @@
 # Claude Guard
 
 <p align="center">
-  <a href="https://github.com/Logic-Abraxas/claude-wsl-guard/actions/workflows/ci.yml"><img src="https://github.com/Logic-Abraxas/claude-wsl-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/Logic-Abraxas/claude-wsl-guard/releases"><img src="https://img.shields.io/github/v/release/Logic-Abraxas/claude-wsl-guard?display_name=tag&sort=semver" alt="Release" /></a>
+  <a href="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml"><img src="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Logic-Abraxas/claude-guard/releases"><img src="https://img.shields.io/github/v/release/Logic-Abraxas/claude-guard?display_name=tag&sort=semver" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/platform-WSL2%20%7C%20Ubuntu%20%7C%20Windows%2010%2F11-brightgreen.svg" alt="Platforms" />
   <img src="https://img.shields.io/badge/deps-zero%20pip%20(Python%20stdlib)-orange.svg" alt="Zero pip dependencies" />
@@ -183,15 +183,15 @@ rm -f /tmp/chrome.deb
 **通过免费 GitHub Pages APT 源安装（后续 `sudo apt update && sudo apt upgrade` 自动更新）**：
 
 ```bash
-curl -fsSL https://logic-abraxas.github.io/claude-wsl-guard/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/claude-guard.gpg
-echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas.github.io/claude-wsl-guard stable main" | sudo tee /etc/apt/sources.list.d/claude-guard.list
+curl -fsSL https://logic-abraxas.github.io/claude-guard/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/claude-guard.gpg
+echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas.github.io/claude-guard stable main" | sudo tee /etc/apt/sources.list.d/claude-guard.list
 sudo apt-get update && sudo apt-get install -y claude-guard
 ```
 
 **或直接下载 GitHub Releases 中的 `.deb` 包安装**：
 
 ```bash
-curl -fsSLO https://github.com/Logic-Abraxas/claude-wsl-guard/releases/latest/download/claude-guard_1.0.0_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.0.0_all.deb
 sudo apt-get install -y ./claude-guard_1.0.0_all.deb
 ```
 
@@ -200,8 +200,8 @@ sudo apt-get install -y ./claude-guard_1.0.0_all.deb
 ### 方式 B：从源码一键脚本安装（WSL2 / Ubuntu）
 
 ```bash
-git clone https://github.com/Logic-Abraxas/claude-wsl-guard.git
-cd claude-wsl-guard
+git clone https://github.com/Logic-Abraxas/claude-guard.git
+cd claude-guard
 sudo ./install.sh --install-deps
 ```
 
@@ -215,10 +215,10 @@ sudo ./install.sh --install-deps
 
 ```powershell
 # 一键远程引导安装（自动校验 GitHub Release SHA256SUMS.txt）
-irm https://raw.githubusercontent.com/Logic-Abraxas/claude-wsl-guard/main/windows/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 ```
 
-也支持直接下载 [GitHub Releases](https://github.com/Logic-Abraxas/claude-wsl-guard/releases) 中的 `claude-guard-windows-v*.zip`、使用 Scoop 清单 [`packaging/scoop/claude-guard.json`](packaging/scoop/claude-guard.json)，或克隆仓库后执行 `.\windows\install.ps1`。详见 **[`windows/README.md`](windows/README.md)**。
+也支持直接下载 [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases) 中的 `claude-guard-windows-v*.zip`、使用 Scoop 清单 [`packaging/scoop/claude-guard.json`](packaging/scoop/claude-guard.json)，或克隆仓库后执行 `.\windows\install.ps1`。详见 **[`windows/README.md`](windows/README.md)**。
 
 ### 安装后验收（WSL2 / Ubuntu）
 
@@ -288,7 +288,7 @@ sudo claude-guard config set --system security.require_official_api true
 ## 仓库目录结构
 
 ```text
-claude-wsl-guard/
+claude-guard/
 ├── VERSION                            # 单一版本号来源（当前 1.0.0）
 ├── LICENSE                            # MIT 开源许可证
 ├── README.md / README.en.md           # 中英双语总览文档
@@ -329,7 +329,7 @@ claude-wsl-guard/
 如果你希望让终端里的 AI Agent（如 Codex CLI、Claude Code、Antigravity CLI、Cursor Agent 等）帮你自动完成环境检查、安装、配置与 13 项校验，直接复制下方整段提示词发给它即可：
 
 ````markdown
-请帮我在当前环境（WSL2 Ubuntu 或 Windows 10/11 原生）中部署并验证开源项目 `https://github.com/Logic-Abraxas/claude-wsl-guard.git`（Claude Code CLI 跨平台守卫、隔离、区域对齐与 13 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请先判断当前操作系统，再严格按对应平台步骤执行，遇到需要 `sudo` / 管理员权限或重启 WSL 时明确告知我：
+请帮我在当前环境（WSL2 Ubuntu 或 Windows 10/11 原生）中部署并验证开源项目 `https://github.com/Logic-Abraxas/claude-guard.git`（Claude Code CLI 跨平台守卫、隔离、区域对齐与 13 项合规门禁系统，含 WebRTC 防泄露与 DNS 出口归属地检测）。请先判断当前操作系统，再严格按对应平台步骤执行，遇到需要 `sudo` / 管理员权限或重启 WSL 时明确告知我：
 
 - **若为 Windows 10/11 原生 PowerShell**：请完整阅读仓库中的 `windows/README.md`，确认官方原生 `claude.exe`、Python 3.9+、Chrome/Edge 与美国节点代理已就绪后，提示我以管理员身份运行 `windows/install.ps1`（或 `windows/bootstrap.ps1`），并执行 `claude-guard check`、`claude-guard doctor` 与 `windows/verify-firewall.ps1` 完成全部验收。
 
@@ -342,7 +342,7 @@ claude-wsl-guard/
    - 检查 `/opt/google/chrome/chrome` 是否存在；若不存在，通过代理下载官方 `google-chrome-stable_current_amd64.deb` 并安装。
 
 2. **拉取仓库并执行安装**
-   - 将 `https://github.com/Logic-Abraxas/claude-wsl-guard.git` 克隆到本地合适目录（如 `~/claude-wsl-guard`；若已存在则 `git pull` 更新）。
+   - 将 `https://github.com/Logic-Abraxas/claude-guard.git` 克隆到本地合适目录（如 `~/claude-guard`；若已存在则 `git pull` 更新）。
    - 执行 `sudo ./install.sh --install-deps`（若真实 Claude 路径非默认位置，显式传 `--claude-bin <路径>`；若使用 Clash/Mihomo，安装后执行 `claude-guard config set proxy.strict_v2rayn false`）。
    - 严禁清空我原有的 `iptables` / `ip6tables` 规则，严禁覆盖我的其他 WSL 配置或 Codex CLI 配置。
 

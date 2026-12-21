@@ -1,9 +1,9 @@
 {
     "version": "1.0.0",
     "description": "Fail-closed network guard, WFP firewall lock, and 13-point compliance gate for Claude Code CLI on Windows",
-    "homepage": "https://github.com/Logic-Abraxas/claude-wsl-guard",
+    "homepage": "https://github.com/Logic-Abraxas/claude-guard",
     "license": "MIT",
-    "url": "https://github.com/Logic-Abraxas/claude-wsl-guard/releases/download/v1.0.0/claude-guard-windows-v1.0.0.zip",
+    "url": "https://github.com/Logic-Abraxas/claude-guard/releases/download/v1.0.0/claude-guard-windows-v1.0.0.zip",
     "hash": "REPLACE_ON_RELEASE",
     "notes": [
         "Claude Windows Guard requires Windows Defender Firewall (WFP) rules and hardened ProgramData ACLs.",
@@ -13,10 +13,10 @@
         "  powershell -ExecutionPolicy Bypass -File \"$dir\\uninstall.ps1\""
     ],
     "checkver": {
-        "github": "https://github.com/Logic-Abraxas/claude-wsl-guard"
+        "github": "https://github.com/Logic-Abraxas/claude-guard"
     },
     "autoupdate": {
-        "url": "https://github.com/Logic-Abraxas/claude-wsl-guard/releases/download/v$version/claude-guard-windows-v$version.zip",
+        "url": "https://github.com/Logic-Abraxas/claude-guard/releases/download/v$version/claude-guard-windows-v$version.zip",
         "hash": {
             "url": "$baseurl/SHA256SUMS.txt"
         }

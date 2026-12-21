@@ -1,8 +1,8 @@
 # Claude Guard
 
 <p align="center">
-  <a href="https://github.com/Logic-Abraxas/claude-wsl-guard/actions/workflows/ci.yml"><img src="https://github.com/Logic-Abraxas/claude-wsl-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/Logic-Abraxas/claude-wsl-guard/releases"><img src="https://img.shields.io/github/v/release/Logic-Abraxas/claude-wsl-guard?display_name=tag&sort=semver" alt="Release" /></a>
+  <a href="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml"><img src="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/Logic-Abraxas/claude-guard/releases"><img src="https://img.shields.io/github/v/release/Logic-Abraxas/claude-guard?display_name=tag&sort=semver" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/platform-WSL2%20%7C%20Ubuntu%20%7C%20Windows%2010%2F11-brightgreen.svg" alt="Platforms" />
   <img src="https://img.shields.io/badge/deps-zero%20pip%20(Python%20stdlib)-orange.svg" alt="Zero pip dependencies" />
@@ -96,23 +96,23 @@ flowchart LR
 
 ```bash
 # Add the free GitHub Pages APT repository (auto-updates via apt upgrade)
-curl -fsSL https://logic-abraxas.github.io/claude-wsl-guard/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/claude-guard.gpg
-echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas.github.io/claude-wsl-guard stable main" | sudo tee /etc/apt/sources.list.d/claude-guard.list
+curl -fsSL https://logic-abraxas.github.io/claude-guard/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/claude-guard.gpg
+echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas.github.io/claude-guard stable main" | sudo tee /etc/apt/sources.list.d/claude-guard.list
 sudo apt-get update && sudo apt-get install -y claude-guard
 ```
 
-Or install a `.deb` package directly from [GitHub Releases](https://github.com/Logic-Abraxas/claude-wsl-guard/releases):
+Or install a `.deb` package directly from [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases):
 
 ```bash
-curl -fsSLO https://github.com/Logic-Abraxas/claude-wsl-guard/releases/latest/download/claude-guard_1.0.0_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.0.0_all.deb
 sudo apt-get install -y ./claude-guard_1.0.0_all.deb
 ```
 
 #### Option 2: Install from Source
 
 ```bash
-git clone https://github.com/Logic-Abraxas/claude-wsl-guard.git
-cd claude-wsl-guard
+git clone https://github.com/Logic-Abraxas/claude-guard.git
+cd claude-guard
 sudo ./install.sh --install-deps
 ```
 
@@ -130,14 +130,14 @@ claude-guard check
 #### Option 1 (Recommended): One-Line Verified Bootstrap
 
 ```powershell
-irm https://raw.githubusercontent.com/Logic-Abraxas/claude-wsl-guard/main/windows/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 ```
 
 `bootstrap.ps1` fetches the latest `claude-guard-windows-v*.zip` from GitHub Releases, verifies its SHA-256 against `SHA256SUMS.txt`, and invokes `install.ps1`.
 
 #### Option 2: Release ZIP, Scoop, or Source Checkout
 
-* **Release ZIP**: Download `claude-guard-windows-v*.zip` from [GitHub Releases](https://github.com/Logic-Abraxas/claude-wsl-guard/releases), extract, and run `powershell -ExecutionPolicy Bypass -File .\install.ps1` as Administrator.
+* **Release ZIP**: Download `claude-guard-windows-v*.zip` from [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases), extract, and run `powershell -ExecutionPolicy Bypass -File .\install.ps1` as Administrator.
 * **Scoop**: Use [`packaging/scoop/claude-guard.json`](packaging/scoop/claude-guard.json).
 * **From source**: Clone the repo and run `.\windows\install.ps1` in Administrator PowerShell.
 

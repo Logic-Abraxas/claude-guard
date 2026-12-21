@@ -40,7 +40,7 @@ Claude Guard is an engineering tool for **local network hygiene and fail-closed 
 If you discover a security bypass, SSRF bug, privilege escalation issue (e.g., in `distro-region`, `install.sh`, `install.ps1`, or `bridge.py`), or leak vector:
 
 1. **Do not** disclose sensitive exploit details publicly before a fix is available.
-2. Open a GitHub Security Advisory (preferred) on `Logic-Abraxas/claude-wsl-guard`, or contact the maintainer privately via GitHub with:
+2. Open a GitHub Security Advisory (preferred) on `Logic-Abraxas/claude-guard`, or contact the maintainer privately via GitHub with:
    - Affected platform (WSL2 / Linux / Windows) and version (`claude-guard version`)
    - Minimal reproduction steps and expected vs. actual behavior
    - Impact assessment (e.g., DNS leak, firewall bypass, privilege escalation)

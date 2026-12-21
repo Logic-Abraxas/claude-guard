@@ -3,12 +3,12 @@
 .SYNOPSIS
     One-line remote bootstrap installer for Claude Guard (Windows 10 / 11).
 .EXAMPLE
-    irm https://raw.githubusercontent.com/Logic-Abraxas/claude-wsl-guard/main/windows/bootstrap.ps1 | iex
+    irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 #>
 [CmdletBinding()]
 param(
     [string]$Version = "latest",
-    [string]$Repo = "Logic-Abraxas/claude-wsl-guard"
+    [string]$Repo = "Logic-Abraxas/claude-guard"
 )
 
 Set-StrictMode -Version Latest

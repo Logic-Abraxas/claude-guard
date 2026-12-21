@@ -178,8 +178,8 @@ Section: net
 Priority: optional
 Architecture: all
 Installed-Size: ${INSTALLED_KB}
-Maintainer: Logic-Abraxas <https://github.com/Logic-Abraxas/claude-wsl-guard>
-Homepage: https://github.com/Logic-Abraxas/claude-wsl-guard
+Maintainer: Logic-Abraxas <https://github.com/Logic-Abraxas/claude-guard>
+Homepage: https://github.com/Logic-Abraxas/claude-guard
 Depends: python3 (>= 3.9), bubblewrap, iptables, curl, ca-certificates, locales, libseccomp2, iproute2, util-linux, whiptail
 Recommends: fontconfig, fonts-liberation, fonts-dejavu-core
 Description: Fail-closed network guard and 13-point compliance gate for Claude Code CLI

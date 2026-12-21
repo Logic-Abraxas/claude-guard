@@ -61,10 +61,10 @@
 在 **管理员 PowerShell** 中直接运行：
 
 ```powershell
-irm https://raw.githubusercontent.com/Logic-Abraxas/claude-wsl-guard/main/windows/bootstrap.ps1 | iex
+irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 ```
 
-脚本会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-wsl-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`。
+脚本会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`。
 
 > 也支持直接下载 Release 中的 `claude-guard-windows-v*.zip` 离线解压安装，或使用 Scoop 清单 [`packaging/scoop/claude-guard.json`](../packaging/scoop/claude-guard.json)。
 
@@ -73,8 +73,8 @@ irm https://raw.githubusercontent.com/Logic-Abraxas/claude-wsl-guard/main/window
 在 **管理员 PowerShell** 中执行：
 
 ```powershell
-git clone https://github.com/Logic-Abraxas/claude-wsl-guard.git
-cd claude-wsl-guard\windows
+git clone https://github.com/Logic-Abraxas/claude-guard.git
+cd claude-guard\windows
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
