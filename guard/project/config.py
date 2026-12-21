@@ -17,24 +17,28 @@ OFFICIAL_ANTHROPIC_HOSTS = frozenset({
     "auth.anthropic.com",
 })
 
+DEFAULT_FALLBACK_PORTS = [10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889]
+
 # Only non-security preferences may be overridden in user-writable ~/.config/claude-guard/config.toml.
 # Security policy ([security]) and clock skew ceiling belong exclusively to root-owned /etc/claude-guard/config.toml.
 USER_OVERRIDABLE_KEYS: dict[str, frozenset[str]] = {
-    "proxy": frozenset({"strict_v2rayn", "v2rayn_port", "v2rayn_dir", "fallback_ports"}),
-    "region": frozenset({"expected_country", "auto_sync_region"}),
+    "proxy": frozenset({"mode", "strict_v2rayn", "v2rayn_port", "v2rayn_dir", "fallback_ports"}),
+    "region": frozenset({"expected_country", "auto_sync_region", "confirm_before_sync"}),
     "sandbox": frozenset({"peer_cli", "shared_home", "font_isolation"}),
 }
 
 DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
     "proxy": {
+        "mode": "auto",  # "auto" | "v2rayn" | "any"
         "strict_v2rayn": True,
         "v2rayn_port": 10808,
         "v2rayn_dir": "",
-        "fallback_ports": [10808, 7897, 7890, 6960],
+        "fallback_ports": list(DEFAULT_FALLBACK_PORTS),
     },
     "region": {
         "expected_country": "US",
         "auto_sync_region": True,
+        "confirm_before_sync": True,
         "max_clock_skew_sec": 60,
     },
     "sandbox": {
@@ -69,7 +73,7 @@ def guard_version() -> str:
                     return v
             except OSError:
                 continue
-    return "1.0.0"
+    return "1.1.0"
 
 
 def _strip_inline_comment(raw: str) -> str:
@@ -180,11 +184,38 @@ def _env_bool(name: str) -> bool | None:
     return None
 
 
+def _reconcile_proxy_mode(cfg: dict[str, dict[str, Any]], parsed_layers: list[dict[str, Any]]) -> None:
+    explicit_mode = None
+    explicit_strict = None
+    for layer in parsed_layers:
+        p = layer.get("proxy")
+        if not isinstance(p, dict):
+            continue
+        if "mode" in p and str(p["mode"]).strip().lower() in ("auto", "v2rayn", "any"):
+            explicit_mode = str(p["mode"]).strip().lower()
+        if "strict_v2rayn" in p and isinstance(p["strict_v2rayn"], bool):
+            explicit_strict = p["strict_v2rayn"]
+
+    if explicit_strict is False:
+        cfg["proxy"]["mode"] = "any"
+        cfg["proxy"]["strict_v2rayn"] = False
+    elif explicit_mode in ("auto", "v2rayn", "any"):
+        cfg["proxy"]["mode"] = explicit_mode
+        cfg["proxy"]["strict_v2rayn"] = explicit_mode != "any"
+    elif explicit_strict is True:
+        cfg["proxy"]["mode"] = "v2rayn"
+        cfg["proxy"]["strict_v2rayn"] = True
+    else:
+        cfg["proxy"]["mode"] = "auto"
+        cfg["proxy"]["strict_v2rayn"] = True
+
+
 def load_config(
     system_path: Path | None = None,
     user_path: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     cfg = _deep_merge(DEFAULT_CONFIG, {})
+    parsed_layers: list[dict[str, Any]] = []
 
     sys_file = system_path if system_path is not None else SYSTEM_CONFIG_PATH
     if sys_file.is_file():
@@ -192,6 +223,7 @@ def load_config(
             parsed = parse_simple_toml(sys_file.read_text(encoding="utf-8-sig"))
             if isinstance(parsed, dict):
                 cfg = _deep_merge(cfg, parsed)
+                parsed_layers.append(parsed)
         except OSError:
             pass
 
@@ -200,13 +232,22 @@ def load_config(
         try:
             parsed = parse_simple_toml(usr_file.read_text(encoding="utf-8-sig"))
             if isinstance(parsed, dict):
-                cfg = _deep_merge(cfg, _filter_user_overrides(parsed))
+                filtered = _filter_user_overrides(parsed)
+                cfg = _deep_merge(cfg, filtered)
+                parsed_layers.append(filtered)
         except OSError:
             pass
+
+    _reconcile_proxy_mode(cfg, parsed_layers)
 
     # Safe per-session environment overrides (never weaken [security])
     if os.environ.get("CLAUDE_GUARD_ALLOW_OTHER_PROXY", "").strip() == "1":
         cfg["proxy"]["strict_v2rayn"] = False
+        cfg["proxy"]["mode"] = "any"
+    env_mode = os.environ.get("CLAUDE_GUARD_PROXY_MODE", "").strip().lower()
+    if env_mode in ("auto", "v2rayn", "any"):
+        cfg["proxy"]["mode"] = env_mode
+        cfg["proxy"]["strict_v2rayn"] = env_mode != "any"
     if os.environ.get("CLAUDE_V2RAYN_DIR", "").strip():
         cfg["proxy"]["v2rayn_dir"] = os.environ["CLAUDE_V2RAYN_DIR"].strip()
     if os.environ.get("CLAUDE_GUARD_EXPECTED_COUNTRY", "").strip():
@@ -228,9 +269,9 @@ def load_config(
     raw_ports = cfg["proxy"].get("fallback_ports")
     if isinstance(raw_ports, list):
         ports = [int(p) for p in raw_ports if isinstance(p, int) and 1 <= p <= 65535]
-        cfg["proxy"]["fallback_ports"] = ports or list(DEFAULT_CONFIG["proxy"]["fallback_ports"])
+        cfg["proxy"]["fallback_ports"] = ports or list(DEFAULT_FALLBACK_PORTS)
     else:
-        cfg["proxy"]["fallback_ports"] = list(DEFAULT_CONFIG["proxy"]["fallback_ports"])
+        cfg["proxy"]["fallback_ports"] = list(DEFAULT_FALLBACK_PORTS)
     return cfg
 
 
@@ -282,6 +323,10 @@ def coerce_setting(section: str, key: str, raw_value: str) -> Any:
             raise ValueError(f"{section}.{key} expects comma-separated valid ports")
         return ports
     val_str = raw_value.strip()
+    if section == "proxy" and key == "mode":
+        val_str = val_str.lower()
+        if val_str not in ("auto", "v2rayn", "any"):
+            raise ValueError("proxy.mode must be one of: auto, v2rayn, any")
     if section == "region" and key == "expected_country":
         val_str = val_str.upper()
         if not re.fullmatch(r"[A-Z]{2}", val_str):
@@ -317,6 +362,10 @@ def set_config_value(
     if not isinstance(current[section], dict):
         current[section] = {}
     current[section][key] = val
+    if section == "proxy" and key == "strict_v2rayn":
+        current[section]["mode"] = "v2rayn" if val else "any"
+    elif section == "proxy" and key == "mode":
+        current[section].pop("strict_v2rayn", None)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_toml(current), encoding="utf-8")
     return path, val

@@ -286,6 +286,67 @@ class TestBrowserAndGate(unittest.TestCase):
         self.assertIn("proxy", parsed)
         self.assertIn("security", parsed)
 
+    def test_auto_proxy_discovery_and_one_click_region_sync(self):
+        import io
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            verge = Path(td) / "verge.yaml"
+            verge.write_text("verge_mixed_port: 17897\n", encoding="utf-8")
+            self.assertEqual(routing._extract_yaml_port(verge), 17897)
+
+            hiddify = Path(td) / "current-config.json"
+            hiddify.write_text('{"inbounds":[{"type":"mixed","listen_port":12334}]}', encoding="utf-8")
+            self.assertEqual(routing._extract_hiddify_port(hiddify), 12334)
+
+            routing.invalidate_proxy()
+            auto_cfg = {
+                "proxy": {
+                    "mode": "auto",
+                    "strict_v2rayn": True,
+                    "v2rayn_port": 10808,
+                    "v2rayn_dir": "",
+                    "fallback_ports": [10808, 7897, 7890],
+                    "guard_proxy_port": 18960,
+                    "gate_port": 18411,
+                    "doh_address": "127.0.0.1",
+                    "doh_port": 18053,
+                },
+                "region": {"expected_country": "US", "auto_sync_timezone": False, "confirm_before_sync": True, "max_clock_skew_sec": 60},
+                "security": {"require_official_api": True, "block_bare_flag": True, "require_firewall": True},
+            }
+            with mock.patch.object(routing, "load_config", return_value=auto_cfg), \
+                 mock.patch.object(routing, "_find_v2rayn_dir", return_value=None), \
+                 mock.patch.object(routing, "_win_sys_proxy", return_value=None), \
+                 mock.patch.object(routing, "discover_client_proxies", return_value=[(17897, "Clash Verge")]), \
+                 mock.patch.object(routing, "_tcp_open", side_effect=lambda h, p, timeout=0.4: p == 17897):
+                st = routing.v2rayn_state(refresh=True)
+                proxy = routing.active_proxy(refresh=True)
+            self.assertTrue(st["ok"])
+            self.assertFalse(st["strict"])
+            self.assertEqual(st["port"], 17897)
+            self.assertIn("Clash Verge", st["client"])
+            self.assertEqual(proxy, ("127.0.0.1", 17897))
+
+            # Interactive Enter triggers one-click system TZ + locale + browser alignment
+            br_file = Path(td) / "browser-region.json"
+            with mock.patch.object(panel, "browser_region_state_path", return_value=br_file), \
+                 mock.patch.object(panel, "geo", return_value=(("America/New_York", "en-US"), "test")), \
+                 mock.patch.object(panel, "windows_system_region", return_value=("Asia/Shanghai", "zh-CN", "China Standard Time")), \
+                 mock.patch.object(panel, "sync_windows_timezone", return_value=(True, "tz ok")) as m_tz, \
+                 mock.patch.object(panel, "sync_windows_locale", return_value=(True, "loc ok")) as m_loc, \
+                 mock.patch("sys.stdin", io.StringIO("\n")):
+                ok, changed, msg = panel.confirm_and_sync_region(auto_cfg, interactive=True)
+            self.assertTrue(ok)
+            self.assertTrue(changed)
+            m_tz.assert_called_once()
+            m_loc.assert_called_once()
+            self.assertIn("tz ok", msg)
+            self.assertIn("loc ok", msg)
+            saved = panel.load_browser_region() if False else None
+            self.assertTrue(br_file.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

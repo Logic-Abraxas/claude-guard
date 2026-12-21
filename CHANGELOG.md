@@ -3,6 +3,21 @@
 All notable changes to **Claude Guard** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **Zero-Config Multi-Proxy Auto-Discovery (`proxy.mode = "auto"`)** on both WSL2/Linux and Windows:
+  - Automatically enforces strict `v2rayN` (TUN + Global) when a `v2rayN` installation is present, and seamlessly auto-discovers **Clash Verge Rev, Mihomo Party, Clash Nyanpasu, FlClash, Hiddify, NekoBox/NekoRay, Sing-box, Stashbox, v2rayA**, and Windows System Proxy ports by reading client config files and probing common loopback ports (`[10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889]`) when `v2rayN` is not installed.
+  - Upgraded WSL2 host DoH resolver (`guard/resolver.py`) to dynamically read `/etc/claude-guard/config.toml` and fast-probe active proxy ports under `ProtectHome=yes` / `DynamicUser=yes`.
+  - Status bar and 13-point compliance reports now display the exact auto-discovered proxy client name and port (e.g. `Clash Verge (7897)`).
+- **One-Click / Press-Enter Region, Timezone & Language Alignment** on both WSL2/Linux and Windows:
+  - Whenever system timezone, system language/locale, or browser timezone/language mismatches the exit IP region, interactive launches prompt with a default-YES confirmation (`whiptail` dialog or `[Y/n]` Enter prompt): pressing **Enter** or clicking **确定** automatically aligns all four items (Ubuntu `/etc/localtime` + `/etc/default/locale` + browser `preferences.json` on WSL2; Windows `tzutil /s` with automatic UAC elevation if needed + `Set-Culture`/`LocaleName` preserving IME + controlled browser region state on Windows).
+  - Live `HKCU\Control Panel\International\LocaleName` registry read in Windows `panel.py` so the long-running Guard daemon observes newly aligned Windows user locale immediately without restart.
+  - Added unified `claude-guard sync-region` command on both Linux and Windows (`sync-tz` kept as alias).
+
+### Fixed
+- **Windows `bootstrap.ps1` UX**: Checks Administrator privileges *before* downloading the release archive, shows clear Chinese + English elevation instructions, and uses `return` instead of `exit` so `irm ... | iex` never closes the caller's PowerShell tab.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

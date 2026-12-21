@@ -22,19 +22,23 @@ INSTALL_BASE = _resolve_install_base()
 MANAGED_SETTINGS_PATH = Path(r"C:\Program Files\ClaudeCode\managed-settings.json")
 FIREWALL_GROUP = "Claude Windows Guard"
 
+DEFAULT_FALLBACK_PORTS = [10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889]
+
 # Only non-security user preferences may be overridden by user-writable
 # %LOCALAPPDATA%\ClaudeWindowsGuard\config.toml. Security policy ([security])
 # and local daemon ports belong exclusively to admin-protected ProgramData.
 _USER_OVERRIDABLE_KEYS: dict[str, frozenset[str]] = {
-    "proxy": frozenset({"strict_v2rayn", "v2rayn_port", "v2rayn_dir"}),
-    "region": frozenset({"expected_country", "auto_sync_timezone"}),
+    "proxy": frozenset({"mode", "strict_v2rayn", "v2rayn_port", "v2rayn_dir", "fallback_ports"}),
+    "region": frozenset({"expected_country", "auto_sync_timezone", "confirm_before_sync"}),
 }
 
 DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
     "proxy": {
+        "mode": "auto",  # "auto" | "v2rayn" | "any"
         "strict_v2rayn": True,
         "v2rayn_port": 10808,
         "v2rayn_dir": "",
+        "fallback_ports": list(DEFAULT_FALLBACK_PORTS),
         "guard_proxy_port": 18960,
         "gate_port": 18411,
         "doh_address": "127.0.0.1",
@@ -43,6 +47,7 @@ DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
     "region": {
         "expected_country": "US",
         "auto_sync_timezone": False,
+        "confirm_before_sync": True,
         "max_clock_skew_sec": 60,
     },
     "security": {
@@ -182,6 +187,11 @@ def user_state_dir() -> Path:
 
 def _parse_toml_scalar(raw: str) -> Any:
     val = raw.strip()
+    if val.startswith("[") and val.endswith("]"):
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_toml_scalar(part) for part in inner.split(",") if part.strip()]
     # Strip trailing inline comment outside quotes
     if val.startswith('"'):
         m = re.match(r'^"((?:\\.|[^"\\])*)"', val)
@@ -234,10 +244,17 @@ def parse_simple_toml(text: str) -> dict[str, Any]:
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in base.items():
-        out[k] = dict(v) if isinstance(v, dict) else v
+        if isinstance(v, dict):
+            out[k] = dict(v)
+        elif isinstance(v, list):
+            out[k] = list(v)
+        else:
+            out[k] = v
     for k, v in override.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _deep_merge(out[k], v)
+        elif isinstance(v, list):
+            out[k] = list(v)
         else:
             out[k] = v
     return out
@@ -254,8 +271,35 @@ def _filter_user_overrides(parsed: dict[str, Any]) -> dict[str, Any]:
     return filtered
 
 
+def _reconcile_proxy_mode(cfg: dict[str, dict[str, Any]], parsed_layers: list[dict[str, Any]]) -> None:
+    explicit_mode = None
+    explicit_strict = None
+    for layer in parsed_layers:
+        p = layer.get("proxy")
+        if not isinstance(p, dict):
+            continue
+        if "mode" in p and str(p["mode"]).strip().lower() in ("auto", "v2rayn", "any"):
+            explicit_mode = str(p["mode"]).strip().lower()
+        if "strict_v2rayn" in p and isinstance(p["strict_v2rayn"], bool):
+            explicit_strict = p["strict_v2rayn"]
+
+    if explicit_strict is False:
+        cfg["proxy"]["mode"] = "any"
+        cfg["proxy"]["strict_v2rayn"] = False
+    elif explicit_mode in ("auto", "v2rayn", "any"):
+        cfg["proxy"]["mode"] = explicit_mode
+        cfg["proxy"]["strict_v2rayn"] = explicit_mode != "any"
+    elif explicit_strict is True:
+        cfg["proxy"]["mode"] = "v2rayn"
+        cfg["proxy"]["strict_v2rayn"] = True
+    else:
+        cfg["proxy"]["mode"] = "auto"
+        cfg["proxy"]["strict_v2rayn"] = True
+
+
 def load_config() -> dict[str, dict[str, Any]]:
     cfg = _deep_merge(DEFAULT_CONFIG, {})
+    parsed_layers: list[dict[str, Any]] = []
     # 1. Admin-protected system config (full control over [proxy], [region], [security])
     sys_cfg = INSTALL_BASE / "config.toml"
     if sys_cfg.is_file():
@@ -263,6 +307,7 @@ def load_config() -> dict[str, dict[str, Any]]:
             parsed = parse_simple_toml(sys_cfg.read_text(encoding="utf-8-sig"))
             if isinstance(parsed, dict):
                 cfg = _deep_merge(cfg, parsed)
+                parsed_layers.append(parsed)
         except OSError:
             pass
 
@@ -272,17 +317,32 @@ def load_config() -> dict[str, dict[str, Any]]:
         try:
             parsed = parse_simple_toml(user_cfg.read_text(encoding="utf-8-sig"))
             if isinstance(parsed, dict):
-                cfg = _deep_merge(cfg, _filter_user_overrides(parsed))
+                filtered = _filter_user_overrides(parsed)
+                cfg = _deep_merge(cfg, filtered)
+                parsed_layers.append(filtered)
         except OSError:
             pass
+
+    _reconcile_proxy_mode(cfg, parsed_layers)
 
     # 3. Safe per-session environment overrides (never weaken [security] or redirect daemon ports)
     if os.environ.get("CLAUDE_GUARD_ALLOW_OTHER_PROXY", "").strip() == "1":
         cfg["proxy"]["strict_v2rayn"] = False
+        cfg["proxy"]["mode"] = "any"
+    env_mode = os.environ.get("CLAUDE_GUARD_PROXY_MODE", "").strip().lower()
+    if env_mode in ("auto", "v2rayn", "any"):
+        cfg["proxy"]["mode"] = env_mode
+        cfg["proxy"]["strict_v2rayn"] = env_mode != "any"
     if os.environ.get("CLAUDE_V2RAYN_DIR", "").strip():
         cfg["proxy"]["v2rayn_dir"] = os.environ["CLAUDE_V2RAYN_DIR"].strip()
     if os.environ.get("CLAUDE_GUARD_EXPECTED_COUNTRY", "").strip():
         cfg["region"]["expected_country"] = os.environ["CLAUDE_GUARD_EXPECTED_COUNTRY"].strip().upper()
+    raw_ports = cfg["proxy"].get("fallback_ports")
+    if isinstance(raw_ports, list):
+        ports = [int(p) for p in raw_ports if isinstance(p, int) and 1 <= p <= 65535]
+        cfg["proxy"]["fallback_ports"] = ports or list(DEFAULT_FALLBACK_PORTS)
+    else:
+        cfg["proxy"]["fallback_ports"] = list(DEFAULT_FALLBACK_PORTS)
     return cfg
 
 
@@ -344,7 +404,17 @@ def coerce_setting(section: str, key: str, raw_value: str) -> Any:
         if val < 0:
             raise ValueError(f"{section}.{key} must be >= 0")
         return val
+    if isinstance(default_val, list):
+        parts = [p.strip() for p in raw_value.strip().strip("[]").split(",") if p.strip()]
+        ports = [int(p) for p in parts]
+        if not ports or any(not (1 <= p <= 65535) for p in ports):
+            raise ValueError(f"{section}.{key} expects comma-separated valid ports")
+        return ports
     val_str = raw_value.strip()
+    if section == "proxy" and key == "mode":
+        val_str = val_str.lower()
+        if val_str not in ("auto", "v2rayn", "any"):
+            raise ValueError("proxy.mode must be one of: auto, v2rayn, any")
     if section == "region" and key == "expected_country":
         val_str = val_str.upper()
         if not re.fullmatch(r"[A-Z]{2}", val_str):
@@ -380,6 +450,10 @@ def set_config_value(
     if not isinstance(current[section], dict):
         current[section] = {}
     current[section][key] = val
+    if section == "proxy" and key == "strict_v2rayn":
+        current[section]["mode"] = "v2rayn" if val else "any"
+    elif section == "proxy" and key == "mode":
+        current[section].pop("strict_v2rayn", None)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_toml(current), encoding="utf-8")
     return path, val

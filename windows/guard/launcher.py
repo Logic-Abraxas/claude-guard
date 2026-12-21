@@ -362,13 +362,12 @@ def run_claude(args: list[str]) -> int:
             print(reply["stderr"], file=sys.stderr)
         return int(reply.get("exit_code", 2))
 
-    # Optional auto-sync Windows timezone if enabled in config.toml
-    if cfg["region"].get("auto_sync_timezone", False):
-        target, _src = panel.geo("https://api.anthropic.com")
-        sys_iana, _lang, _win = panel.windows_system_region()
-        if target and not panel.region_matches([sys_iana, _lang], target):
-            ok_tz, msg_tz = panel.sync_windows_timezone(target[0])
-            print(msg_tz, file=sys.stderr)
+    # Interactive / automatic one-click alignment of Windows timezone, user locale, and browser region
+    is_tty = bool(sys.stdin.isatty() and sys.stdout.isatty())
+    if is_tty or cfg["region"].get("auto_sync_timezone", False):
+        _aligned, did_change, align_msg = panel.confirm_and_sync_region(cfg, interactive=is_tty)
+        if did_change and align_msg:
+            print(align_msg, file=sys.stderr)
 
     # Pre-launch hard gate: verify firewall first, ensure daemon, then run full 13/13 check
     if cfg["security"].get("require_firewall", True):
@@ -424,7 +423,8 @@ def run_guard_cli(args: list[str]) -> int:
             "  config set [--system] <k> <v>    修改用户偏好（或管理员 --system 安全策略）\n"
             "  firewall status                  查看 Windows 防火墙与规则绑定状态\n"
             "  daemon start|stop|status         管理本地守卫代理/DoH/门禁后台服务\n"
-            "  sync-tz                          将 Windows 系统时区同步至当前出口 IP 时区\n"
+            "  sync-region                      一键同步 Windows 系统时区、语言与浏览器区域至当前出口 IP\n"
+            "  sync-tz                          同 sync-region（兼容别名）\n"
             "  update                           经守卫代理安全升级官方 Claude Code CLI\n"
         )
         return 0
@@ -529,12 +529,9 @@ def run_guard_cli(args: list[str]) -> int:
     if sub == "update":
         return _handle_safe_update()
 
-    if sub == "sync-tz":
-        target, src = panel.geo("https://api.anthropic.com")
-        if not target:
-            print(f"未能探测出口时区（{src}）。", file=sys.stderr)
-            return 2
-        ok, msg = panel.sync_windows_timezone(target[0])
+    if sub in ("sync-region", "sync-tz"):
+        cfg = load_config()
+        ok, _changed, msg = panel.confirm_and_sync_region(cfg, interactive=True, force_sync=True)
         print(msg, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 2
 

@@ -67,9 +67,11 @@ def format_status_line(items: list[str], meta: dict[str, Any]) -> str:
         eg = meta.get("exit_geo") or {}
         dg = meta.get("dns_geo") or {}
         if v2.get("ok"):
-            parts.append("v2rayN TUN·全局" if v2.get("strict", True) else "代理放行")
+            parts.append("v2rayN TUN·全局" if v2.get("strict", True) else (v2.get("client") or f"本地代理 ({v2.get('port', '?')})"))
         elif v2.get("strict"):
             parts.append("v2rayN异常")
+        elif v2:
+            parts.append("代理异常")
         if eg.get("ip"):
             parts.append(f"{eg.get('cc', '?')} {eg['ip']}")
         if dg.get("cc"):
@@ -101,7 +103,8 @@ def format_report(items: list[str], meta: dict[str, Any]) -> str:
                         f"代理策略: v2rayN ({v2.get('port', 10808)}) · TUN=已连接({tun_name}) · 路由={v2.get('routing') or 'Global'}"
                     )
                 else:
-                    lines.append("代理策略: 非严格模式（允许本地系统/自定义代理）")
+                    client = v2.get("client") or f"本地代理 ({v2.get('port', '?')})"
+                    lines.append(f"代理策略: 自动识别 {client}（模式={v2.get('mode', 'auto')}）")
             else:
                 lines.append(f"代理策略: 不符合 ({v2.get('reason') or 'v2rayN TUN/全局未确认'})")
         fw = meta.get("firewall") or {}

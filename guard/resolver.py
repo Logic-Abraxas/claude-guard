@@ -1,14 +1,20 @@
 import asyncio
 import http.client
 import os
+import re
+import socket
 import ssl
 import struct
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 ADDRESS = "127.66.0.53"
 LIMIT = 32
-DEFAULT_PORTS = (10808,)
+DEFAULT_PORTS = (10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889)
+_SYS_CFG = Path("/etc/claude-guard/config.toml")
+_CFG_CACHE = (0.0, DEFAULT_PORTS)
 _last_port = None
 _SSL_CTX = ssl.create_default_context()
 _LOCAL = threading.local()
@@ -23,13 +29,59 @@ def _close_local():
         except Exception:
             pass
 
+def _tcp_open(port, timeout=0.18):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+def _configured_ports():
+    global _CFG_CACHE
+    now = time.monotonic()
+    if now < _CFG_CACHE[0]:
+        return _CFG_CACHE[1]
+    ports = list(DEFAULT_PORTS)
+    if _SYS_CFG.is_file():
+        try:
+            text = _SYS_CFG.read_text(encoding="utf-8-sig")
+            mode_m = re.search(r'(?m)^\s*mode\s*=\s*"([a-zA-Z]+)"', text)
+            strict_m = re.search(r'(?m)^\s*strict_v2rayn\s*=\s*(true|false)', text)
+            vport_m = re.search(r'(?m)^\s*v2rayn_port\s*=\s*(\d+)', text)
+            fb_m = re.search(r'(?m)^\s*fallback_ports\s*=\s*\[([^\]]+)\]', text)
+            vport = int(vport_m.group(1)) if vport_m else 10808
+            mode = mode_m.group(1).lower() if mode_m else ("v2rayn" if (strict_m and strict_m.group(1) == "true") else "auto")
+            if strict_m and strict_m.group(1) == "false":
+                mode = "any"
+            if mode == "v2rayn":
+                ports = [vport]
+            else:
+                parsed = [vport]
+                if fb_m:
+                    for tok in fb_m.group(1).split(","):
+                        tok = tok.strip()
+                        if tok.isdigit() and 1 <= int(tok) <= 65535 and int(tok) not in parsed:
+                            parsed.append(int(tok))
+                for p in DEFAULT_PORTS:
+                    if p not in parsed:
+                        parsed.append(p)
+                ports = parsed
+        except OSError:
+            pass
+    result = tuple(ports)
+    _CFG_CACHE = (now + 10.0, result)
+    return result
+
 def _candidate_ports():
     forced = os.environ.get("CLAUDE_DOH_PROXY_PORT")
     if forced:
         return (int(forced),)
-    if _last_port in DEFAULT_PORTS:
-        return (_last_port,) + tuple(p for p in DEFAULT_PORTS if p != _last_port)
-    return DEFAULT_PORTS
+    base = _configured_ports()
+    ordered = ((_last_port,) + tuple(p for p in base if p != _last_port)) if _last_port in base else base
+    if len(ordered) == 1:
+        return ordered
+    live = tuple(p for p in ordered if _tcp_open(p))
+    return live or ordered
 
 def lookup(query):
     global _last_port

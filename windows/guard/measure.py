@@ -323,7 +323,8 @@ def run_measure_sync(fast: bool = False) -> dict[str, Any]:
         f_term = pool.submit(_terminal_trace, guard_proxy_port)
         f_dns = pool.submit(_dns_and_egress, doh_addr, doh_port)
         f_outage = pool.submit(_run_outage_check_sync)
-        probe_lang = f"{panel._COMMON_LANG.get(expected_cc, 'en')}-{expected_cc}"
+        saved_br = panel.load_browser_region()
+        probe_lang = (saved_br["lang"] if (saved_br and saved_br.get("lang")) else f"{panel._COMMON_LANG.get(expected_cc, 'en')}-{expected_cc}")
         f_bp = None if fast else pool.submit(browser.run_probe, guard_proxy_port, probe_lang)
         f_bt = None if fast else pool.submit(browser.fetch_url, TRACE_URL, guard_proxy_port, probe_lang)
 

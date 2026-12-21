@@ -27,13 +27,14 @@
      * 原生 `claude.exe` shim 与 `gate-client.exe` 均仅从自身所在的管理员受控目录（`C:\ProgramData\ClaudeWindowsGuard`）定位运行脚本和 `install-meta.json`，忽略不可信的 `CLAUDE_GUARD_HOME` / `CLAUDE_GUARD_GATE_PORT` 等环境变量，防止环境变量劫持或伪造门禁端口；
      * `[security]` 策略（防火墙强制、禁用 `--bare`、强制官方 API）与本地守护端口仅允许由管理员受控的 `C:\ProgramData\ClaudeWindowsGuard\config.toml` 控制，用户可写的 `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` 无法削弱安全策略或劫持端口；
      * 每次 `claude` 启动及 `claude update` 后自动免管理员重新锁定 `HKCU:\Environment\Path` 首位，防止官方安装器覆盖入口优先级。
-3. **强制 v2rayN（TUN + 全局）校验与多代理配置扩展**
-   * 默认严格锁定 `v2rayN`（本地端口监听 + `TunModeItem.EnableTun=true` + Windows `singbox_tun` 已连接 + `guiNDB.db` 当前路由为 `全局/Global`，兼容 `v2rayN 7.25+` 的 `IsActive` 存储格式）；
-   * 支持通过 `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` 或 `CLAUDE_GUARD_ALLOW_OTHER_PROXY=1` 放开其他本地代理（如 Clash/Mihomo/系统代理）；
+3. **零配置多代理自动识别（v2rayN / Clash Verge / Mihomo / FlClash / Hiddify / NekoBox / Sing-box / Stashbox）**
+   * 默认 `proxy.mode = "auto"`：若本机安装了 `v2rayN`，自动严格校验 `v2rayN`（本地端口 + `TunModeItem.EnableTun=true` + Windows `singbox_tun` 已连接 + `guiNDB.db` 当前路由为 `全局/Global`，兼容 `v2rayN 7.25+` 的 `IsActive` 存储格式）；若未安装 `v2rayN`，自动读取 Windows 系统代理及 **Clash Verge Rev / Mihomo Party / Clash Nyanpasu / FlClash / Hiddify / NekoBox** 配置文件与常见回环端口，**无需手动查看和填写代理端口**；
+   * 若本机同时装了 `v2rayN` 但想改用其他代理，可运行 `claude-guard config set proxy.mode any`；
    * 若遇 v2rayN TUN 开关开启但 `singbox_tun` 未连接，建议升级至 `v2rayN >= 7.24` 并将 TUN IPv4 改为 `10.1.0.1/30`，以永久避开 Windows Hyper-V `Default Switch` 随机占用 `172.18.0.1/20` 的冲突。
-4. **Windows 时区/语言对齐、无头 Chrome WebRTC 防泄露与 DNS 出口归属核验**
-   * 通过无头 Chrome/Edge（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--enforce-webrtc-ip-permission-check`、`--proxy-server=http://127.0.0.1:18960`）实测 JS 时区、`navigator.language`/`languages`、定位权限 `denied`、WebRTC ICE `srflx=0` & `non_loopback=0` 以及宿主/终端/浏览器三端美国出口 IP 一致性；
-   * 通过 `127.0.0.1:18053` 查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口与代理出口归属地均为 `US`；
+4. **Windows 系统时区/语言/浏览器一键回车对齐、WebRTC 防泄露与 DNS 出口归属核验**
+   * 启动时检测到 **Windows 系统时区、Windows 用户区域语言（`LocaleName`）或受控浏览器时区/语言** 与出口 IP 不一致，会给出明确对比提示——**直接按 Enter 即可一键自动同步**（`tzutil /s` 若非管理员自动弹 UAC 授权、`Set-Culture` 免管理员且不删除中文输入法、同步更新受控浏览器区域状态，且后台服务直读注册表即时生效）；
+   * 通过无头 Chrome/Edge（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--enforce-webrtc-ip-permission-check`、`--proxy-server=http://127.0.0.1:18960`）实测 JS 时区、`navigator.language`/`languages`、定位权限 `denied`、WebRTC ICE `srflx=0` & `non_loopback=0` 以及宿主/终端/浏览器三端出口 IP 一致性；
+   * 通过 `127.0.0.1:18053` 查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口与代理出口归属地均匹配目标国家；
    * 使用 Windows `Job Object`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）托管子进程生命周期。
 5. **零额外能力阉割（原生跨会话与多 AI CLI 协同）**
    * Windows Defender Firewall 规则仅精确绑定真实 `claude.exe` 与 `guard-probe.exe`，不做文件系统/PID 隔离；
@@ -116,17 +117,20 @@ claude-guard config get <section.key>          # 读取单个生效配置项
 claude-guard config set [--system] <k> <v>     # 修改用户偏好（安全项/端口须管理员加 --system）
 claude-guard firewall status                   # 查看防火墙服务、配置文件与规则绑定
 claude-guard daemon start|stop|status
-claude-guard sync-tz                           # 将 Windows 系统时区同步至当前出口 IP 时区
+claude-guard sync-region                       # 一键同步 Windows 系统时区、区域语言与浏览器区域至当前出口 IP
+claude-guard sync-tz                           # 同 sync-region（兼容别名）
 claude update                                  # 校验代理与出口后安全升级官方 Claude Code CLI
 ```
 
-### 切换多代理（Clash Verge / Mihomo / Sing-box）示例
+### 切换多代理（Clash Verge / Mihomo / FlClash / Hiddify / Sing-box）说明
+
+若本机未安装 v2rayN，默认 `proxy.mode = "auto"` 已会自动读取 Windows 系统代理及常见代理软件配置端口，**无需额外配置**。若同时装了 v2rayN 但想强制改用其他代理：
 
 ```powershell
-claude-guard config set proxy.strict_v2rayn false
+claude-guard config set proxy.mode any
 ```
 
-完成后守卫会自动扫描系统代理及常见本地回环端口（`10808` / `6960` / `7897` / `7890`），其余 12 项 WFP 防火墙、DoH、WebRTC 与 SSRF 防护保持强制开启。
+其余 12 项 WFP 防火墙、DoH、WebRTC 与 SSRF 防护保持强制开启。
 
 ---
 

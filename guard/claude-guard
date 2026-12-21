@@ -127,7 +127,7 @@ def _cmd_status(as_json: bool) -> int:
         if v2.get("strict"):
             v2_txt = f"OK ({v2.get('port')}, TUN={v2.get('tun_iface')}, routing={v2.get('routing')})" if v2.get("ok") else f"FAIL ({v2.get('reason')})"
         else:
-            v2_txt = "flexible (strict_v2rayn=false)"
+            v2_txt = f"OK ({v2.get('client') or v2.get('port')}, mode={v2.get('mode', 'auto')})" if v2.get("ok") else f"FAIL ({v2.get('reason')})"
         print(f"  proxy     : {v2_txt}")
         print(f"  region    : expected_country={cfg['region']['expected_country']}  auto_sync={cfg['region']['auto_sync_region']}")
         print(f"  sandbox   : peer_cli={payload['peer_cli']}  shared_home={cfg['sandbox']['shared_home']}  font_isolation={cfg['sandbox']['font_isolation']}")
@@ -238,6 +238,12 @@ def _cmd_logs() -> int:
     return 0
 
 
+def _cmd_sync_region() -> int:
+    ok, msg = panel.sync_now(interactive=sys.stdin.isatty(), confirm=False)
+    print(msg, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 2
+
+
 def _cmd_update() -> int:
     wrapper = _find_claude_wrapper()
     return subprocess.run([wrapper, "update"]).returncode
@@ -251,11 +257,12 @@ def _usage() -> None:
         "  version                          Show claude-guard version\n"
         "  status [--json]                  Show quick guard service, proxy, and config summary\n"
         "  check [--json]                   Run full empirical 13-point compliance check\n"
-        "  doctor [--json]                  Diagnose shims, firewall, services, v2rayN, Chrome, and config\n"
+        "  doctor [--json]                  Diagnose shims, firewall, services, proxy, Chrome, and config\n"
         "  config show [--json]             Print effective merged configuration\n"
         "  config path                      Show system and user config.toml paths\n"
         "  config get <section.key>         Read one effective config value\n"
         "  config set [--system] <k> <v>    Set a user (or root --system) config value\n"
+        "  sync-region                      Align Ubuntu system & browser timezone/language to current exit IP\n"
         "  firewall status                  Inspect systemd guard services, cgroup inode, and iptables rules\n"
         "  logs                             Show recent guard service and sandbox asyncio logs\n"
         "  update                           Upgrade Claude Code CLI safely through the guard proxy\n"
@@ -279,6 +286,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_doctor("--json" in rest)
     if sub == "config":
         return _cmd_config(rest)
+    if sub in ("sync-region", "sync-tz"):
+        return _cmd_sync_region()
     if sub == "firewall":
         fw = _firewall_info()
         print(json.dumps(fw, ensure_ascii=False, indent=2))

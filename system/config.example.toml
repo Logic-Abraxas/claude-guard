@@ -4,20 +4,24 @@
 # Note: [security] flags and max_clock_skew_sec can ONLY be modified in /etc/claude-guard/config.toml.
 
 [proxy]
-# Enforce v2rayN (local port + TUN enabled & connected + Global routing).
-# Set to false (or env CLAUDE_GUARD_ALLOW_OTHER_PROXY=1) to allow Clash Verge / Mihomo / Sing-box / Stashbox / system proxy.
-strict_v2rayn = true
+# Proxy discovery mode:
+#   "auto"   = enforce v2rayN (TUN + Global) if v2rayN is installed; otherwise auto-discover Clash Verge / Mihomo / FlClash / Hiddify / NekoBox / Sing-box / Stashbox / system proxy
+#   "v2rayn" = strictly require v2rayN (TUN + Global)
+#   "any"    = always allow any local HTTP/Mixed proxy client
+mode = "auto"
 v2rayn_port = 10808
 # Optional explicit v2rayN directory (leave empty for automatic discovery on /mnt/c or /mnt/d)
 v2rayn_dir = ""
-# Fallback local HTTP proxy ports scanned when strict_v2rayn = false (v2rayN, Clash Verge, Clash/Mihomo, Stashbox)
-fallback_ports = [10808, 7897, 7890, 6960]
+# Fallback local HTTP/Mixed proxy ports scanned automatically in non-v2rayN mode
+fallback_ports = [10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889]
 
 [region]
 # Required exit IP & recursive DNS country code (ISO 3166-1 alpha-2, e.g. US, GB, JP)
 expected_country = "US"
 # Automatically sync Ubuntu timezone/locale to match exit IP region via whitelisted distro-region helper
 auto_sync_region = true
+# Ask for one-click/Enter confirmation in interactive terminals before changing system/browser timezone & language
+confirm_before_sync = true
 # Maximum allowed UTC clock skew against remote HTTP Date header in seconds (root-only)
 max_clock_skew_sec = 60
 

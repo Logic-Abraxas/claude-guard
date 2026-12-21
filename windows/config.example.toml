@@ -5,12 +5,16 @@
 # Admin-protected ProgramData config.toml to prevent unprivileged policy bypass.
 
 [proxy]
-# Enforce v2rayN (port 10808 + TUN enabled & connected + Global routing).
-# Set to false (or env CLAUDE_GUARD_ALLOW_OTHER_PROXY=1) to allow other local proxies (Clash/Mihomo/system proxy).
-strict_v2rayn = true
+# Proxy discovery mode:
+#   "auto"   = enforce v2rayN (TUN + Global) if v2rayN is installed; otherwise auto-discover Clash Verge / Mihomo / FlClash / Hiddify / NekoBox / Sing-box / Stashbox / Windows system proxy
+#   "v2rayn" = strictly require v2rayN (TUN + Global)
+#   "any"    = always allow any local HTTP/Mixed proxy client
+mode = "auto"
 v2rayn_port = 10808
 # Optional explicit v2rayN directory (leave empty for automatic discovery)
 v2rayn_dir = ""
+# Fallback local HTTP/Mixed proxy ports scanned automatically in non-v2rayN mode
+fallback_ports = [10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889]
 # Local guard proxy / monitor / DoH resolver endpoints (Admin-only in ProgramData)
 guard_proxy_port = 18960
 gate_port = 18411
@@ -20,8 +24,10 @@ doh_port = 18053
 [region]
 # Required exit IP country code (ISO 3166-1 alpha-2)
 expected_country = "US"
-# Automatically run `tzutil /s` when Windows timezone differs from exit IP timezone
+# Automatically align Windows timezone/locale when mismatching exit IP (no prompt if confirm_before_sync = false)
 auto_sync_timezone = false
+# Prompt for one-click/Enter confirmation in interactive terminals when Windows timezone, locale, or browser mismatches exit IP
+confirm_before_sync = true
 # Maximum allowed UTC clock skew against remote HTTP Date header (seconds, Admin-only)
 max_clock_skew_sec = 60
 

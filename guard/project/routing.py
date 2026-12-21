@@ -214,16 +214,139 @@ def v2rayn_state(refresh=False):
         return _v2rayn_state_locked(now)
 
 
+_PORT_LABELS = {
+    10808: "v2rayN",
+    10809: "v2rayN",
+    7897: "Clash Verge",
+    7890: "Clash/Mihomo",
+    7891: "Clash/Mihomo",
+    6960: "Stashbox",
+    2080: "NekoBox/NekoRay",
+    12334: "Hiddify",
+    20171: "v2rayA",
+    8889: "本地代理",
+    1080: "本地代理",
+}
+_DISCOVERED_LABELS = {}
+
+
+def _extract_yaml_port(path, keys=("verge_mixed_port", "mixed-port", "port")):
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig", errors="ignore")[:65536]
+    except OSError:
+        return None
+    for key in keys:
+        m = re.search(rf"(?m)^\s*{re.escape(key)}\s*:\s*['\"]?(\d{{2,5}})['\"]?", text)
+        if m:
+            port = int(m.group(1))
+            if 1 <= port <= 65535:
+                return port
+    return None
+
+
+def _extract_hiddify_port(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    for ib in data.get("inbounds") or []:
+        if isinstance(ib, dict) and ib.get("type") in ("mixed", "http"):
+            p = ib.get("listen_port")
+            if isinstance(p, int) and 1 <= p <= 65535:
+                return p
+    return None
+
+
+def discover_client_proxies():
+    """Auto-read local proxy ports from popular proxy client config files (Windows host + WSL Linux)."""
+    found = []
+    seen = set()
+
+    def add(port, label):
+        if port and 1 <= int(port) <= 65535 and int(port) not in seen:
+            seen.add(int(port))
+            found.append((int(port), label))
+            _DISCOVERED_LABELS[int(port)] = label
+
+    win_roaming = sorted(glob.glob("/mnt/c/Users/*/AppData/Roaming"))
+    win_homes = sorted(glob.glob("/mnt/c/Users/*"))
+    lin_home = Path.home()
+
+    yaml_specs = [
+        ("Clash Verge", [Path(r) / "io.github.clash-verge-rev.clash-verge-rev" / name for r in win_roaming for name in ("verge.yaml", "clash-verge.yaml", "config.yaml")]
+         + [lin_home / ".config/clash-verge/verge.yaml", lin_home / ".local/share/io.github.clash-verge-rev.clash-verge-rev/verge.yaml"]),
+        ("Mihomo Party", [Path(r) / "mihomo-party" / name for r in win_roaming for name in ("config.yaml", "work/config.yaml")]
+         + [lin_home / ".config/mihomo-party/config.yaml"]),
+        ("Clash Nyanpasu", [Path(r) / "clash-nyanpasu/clash-config.yaml" for r in win_roaming]),
+        ("FlClash", [Path(r) / "com.follow/clash/config.yaml" for r in win_roaming]),
+        ("Clash/Mihomo", [Path(h) / ".config/clash/config.yaml" for h in win_homes]
+         + [lin_home / ".config/clash/config.yaml", lin_home / ".config/mihomo/config.yaml"]),
+    ]
+    for label, paths in yaml_specs:
+        for p in paths:
+            if p.is_file():
+                port = _extract_yaml_port(p)
+                if port:
+                    add(port, label)
+                    break
+
+    for r in win_roaming:
+        hp = Path(r) / "app.hiddify.com/hiddify/current-config.json"
+        if hp.is_file():
+            port = _extract_hiddify_port(hp)
+            if port:
+                add(port, "Hiddify")
+                break
+
+    return found
+
+
+def _discover_any_proxy(cfg):
+    candidates = []
+
+    def add(cand, label=None):
+        if not cand or cand in candidates:
+            return
+        candidates.append(cand)
+        if label:
+            _DISCOVERED_LABELS[cand[1]] = label
+
+    win = _win_sys_proxy()
+    if win:
+        add(win, _PORT_LABELS.get(win[1], "系统代理"))
+    for port, label in discover_client_proxies():
+        add(("127.0.0.1", port), label)
+    fallback_ports = cfg["proxy"].get("fallback_ports") or [V2RAYN_PORT, 7897, 7890, 7891, STASHBOX_PORT, 10809, 2080, 12334, 20171, 1080, 8889]
+    for port in fallback_ports:
+        add(("127.0.0.1", int(port)))
+    for env_key in ("https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY"):
+        c = _parse_local_proxy(os.environ.get(env_key, ""))
+        if c:
+            add(c)
+
+    for cand in candidates:
+        if _tcp_open(*cand):
+            return cand, proxy_label(cand)
+    return None, ""
+
+
 def _v2rayn_state_locked(now):
     global _V2RAYN_CACHE
     cfg = _load_cfg()
-    strict = bool(cfg["proxy"].get("strict_v2rayn", True))
+    mode = str(cfg["proxy"].get("mode") or ("v2rayn" if cfg["proxy"].get("strict_v2rayn", True) else "any")).lower()
+    if cfg["proxy"].get("strict_v2rayn") is False:
+        mode = "any"
     default_port = int(cfg["proxy"].get("v2rayn_port") or V2RAYN_PORT)
+
+    vdir = _find_v2rayn_dir() if mode in ("auto", "v2rayn") else None
+    strict = (mode == "v2rayn") or (mode == "auto" and vdir is not None)
 
     info = {
         "strict": strict,
+        "mode": mode,
         "ok": False,
         "port": default_port,
+        "client": "",
         "port_open": False,
         "enable_tun": False,
         "tun_up": False,
@@ -233,30 +356,37 @@ def _v2rayn_state_locked(now):
         "reason": "",
     }
     if not strict:
-        info["ok"] = True
-        _V2RAYN_CACHE = (now + 30.0, info)
+        cand, label = _discover_any_proxy(cfg)
+        if cand:
+            info["ok"] = True
+            info["port"] = cand[1]
+            info["port_open"] = True
+            info["client"] = label
+        else:
+            info["reason"] = "未检测到运行中的本地代理端口（已自动扫描系统代理、Clash Verge、Mihomo、FlClash、Hiddify、NekoBox、v2rayN 等）"
+        _V2RAYN_CACHE = (now + (15.0 if info["ok"] else 3.0), info)
         return info
 
-    vdir = _find_v2rayn_dir()
     if vdir is None:
-        info["reason"] = "未找到 v2rayN 配置目录（可设 CLAUDE_V2RAYN_DIR）"
+        info["reason"] = "未找到 v2rayN 配置目录（可设 CLAUDE_V2RAYN_DIR，或运行 claude-guard config set proxy.mode any 使用其他代理）"
         _V2RAYN_CACHE = (now + 10.0, info)
         return info
 
     try:
-        cfg = json.loads((vdir / "guiConfigs/guiNConfig.json").read_text(encoding="utf-8-sig"))
+        vcfg = json.loads((vdir / "guiConfigs/guiNConfig.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         info["reason"] = "无法读取 v2rayN guiNConfig.json"
         _V2RAYN_CACHE = (now + 10.0, info)
         return info
 
-    inbounds = cfg.get("Inbound") or []
+    inbounds = vcfg.get("Inbound") or []
     if inbounds and isinstance(inbounds[0], dict) and isinstance(inbounds[0].get("LocalPort"), int):
         info["port"] = inbounds[0]["LocalPort"]
+    info["client"] = f"v2rayN ({info['port']})"
 
     info["port_open"] = _tcp_open("127.0.0.1", info["port"])
-    info["enable_tun"] = bool((cfg.get("TunModeItem") or {}).get("EnableTun"))
-    routing_id = str((cfg.get("RoutingBasicItem") or {}).get("RoutingIndexId") or "")
+    info["enable_tun"] = bool((vcfg.get("TunModeItem") or {}).get("EnableTun"))
+    routing_id = str((vcfg.get("RoutingBasicItem") or {}).get("RoutingIndexId") or "")
 
     db_path = vdir / "guiConfigs/guiNDB.db"
     if db_path.is_file():
@@ -306,8 +436,8 @@ def active_proxy(refresh=False):
         return _PROXY_CACHE[1]
 
     cfg = _load_cfg()
-    if bool(cfg["proxy"].get("strict_v2rayn", True)):
-        st = v2rayn_state(refresh=refresh)
+    st = v2rayn_state(refresh=refresh)
+    if st.get("strict"):
         cand = ("127.0.0.1", st["port"])
         if st["port_open"]:
             _PROXY_CACHE = (now + 60.0, cand)
@@ -315,24 +445,10 @@ def active_proxy(refresh=False):
         invalidate_proxy()
         raise OSError(f"v2rayN proxy ({cand[1]}) unavailable")
 
-    candidates = []
-    win = _win_sys_proxy()
-    if win:
-        candidates.append(win)
-    fallback_ports = cfg["proxy"].get("fallback_ports") or [V2RAYN_PORT, 7897, 7890, STASHBOX_PORT]
-    for port in fallback_ports:
-        c = ("127.0.0.1", int(port))
-        if c not in candidates:
-            candidates.append(c)
-    for env_key in ("https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY"):
-        c = _parse_local_proxy(os.environ.get(env_key, ""))
-        if c and c not in candidates:
-            candidates.append(c)
-
-    for cand in candidates:
-        if _tcp_open(*cand):
-            _PROXY_CACHE = (now + 60.0, cand)
-            return cand
+    cand, _label = _discover_any_proxy(cfg)
+    if cand:
+        _PROXY_CACHE = (now + 60.0, cand)
+        return cand
 
     invalidate_proxy()
     raise OSError("no active local proxy available")
@@ -342,12 +458,10 @@ def proxy_label(proxy=None):
     if proxy is None:
         proxy = active_proxy()
     port = proxy[1]
-    if port == V2RAYN_PORT:
-        return f"v2rayN ({port})"
-    if port in (7897, 7890):
-        return f"Clash/Mihomo ({port})"
-    if port == STASHBOX_PORT:
-        return f"Stashbox ({port})"
+    if port in _DISCOVERED_LABELS:
+        return f"{_DISCOVERED_LABELS[port]} ({port})"
+    if port in _PORT_LABELS:
+        return f"{_PORT_LABELS[port]} ({port})"
     return f"本地代理 ({port})"
 
 

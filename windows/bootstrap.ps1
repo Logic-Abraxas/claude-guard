@@ -1,5 +1,4 @@
-#Requires -RunAsAdministrator
-<#
+﻿<#
 .SYNOPSIS
     One-line remote bootstrap installer for Claude Guard (Windows 10 / 11).
 .EXAMPLE
@@ -13,6 +12,18 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+# Check Administrator privilege BEFORE downloading (works reliably under `irm ... | iex`
+# without terminating the caller's PowerShell tab).
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host ""
+    Write-Host "[ERROR] Claude Windows Guard requires Administrator privileges to configure Windows Defender Firewall (WFP) and ProgramData ACLs." -ForegroundColor Red
+    Write-Host "[提示] 请右键 Windows 开始菜单 -> 选择「终端 (管理员)」或「PowerShell (管理员)」，再重新执行本命令。" -ForegroundColor Yellow
+    Write-Host ""
+    return
+}
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -63,7 +74,9 @@ try {
     }
     Write-Output "==> Running Windows Guard installer..."
     & powershell -NoProfile -ExecutionPolicy Bypass -File $installer
-    exit $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) {
+        throw "Windows Guard installer exited with code $LASTEXITCODE."
+    }
 }
 finally {
     if (Test-Path -LiteralPath $tmpDir) {

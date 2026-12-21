@@ -104,8 +104,8 @@ sudo apt-get update && sudo apt-get install -y claude-guard
 Or install a `.deb` package directly from [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases):
 
 ```bash
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.0.0_all.deb
-sudo apt-get install -y ./claude-guard_1.0.0_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.0_all.deb
+sudo apt-get install -y ./claude-guard_1.1.0_all.deb
 ```
 
 #### Option 2: Install from Source
@@ -163,6 +163,7 @@ claude-guard config show [--json]            # Show effective merged config
 claude-guard config path                     # Show system & user config.toml paths
 claude-guard config get <section.key>        # Read one config key
 claude-guard config set [--system] <k> <v>   # Update user config (or root/Admin --system policy)
+claude-guard sync-region                     # Align system TZ, system language & browser region to exit IP
 claude-guard firewall status                 # Check cgroup/iptables (Linux) or WFP rules (Windows)
 claude-guard logs                            # Inspect recent guard & sandbox logs (Linux)
 claude-guard update                          # Safely upgrade Claude Code CLI through the guard proxy
@@ -170,20 +171,25 @@ claude-guard update                          # Safely upgrade Claude Code CLI th
 
 ---
 
-## Tiered `config.toml` & Multi-Proxy Support
+## Tiered `config.toml`, Zero-Config Proxy Discovery & One-Click Region Sync
+
+* **Zero-Config Multi-Proxy Discovery (`proxy.mode = "auto"`, default)**: Enforces strict `v2rayN` (TUN + Global) automatically when `v2rayN` is installed, and seamlessly auto-discovers **Clash Verge Rev, Mihomo Party, Clash Nyanpasu, FlClash, Hiddify, NekoBox/NekoRay, Sing-box, Stashbox**, and Windows System Proxy ports when `v2rayN` is not installed.
+* **One-Click / Press-Enter Region Alignment**: Whenever system timezone, system locale, or browser timezone/language mismatches the exit IP, Claude Guard prompts interactively — pressing **Enter** or clicking **OK** aligns all four settings automatically (using `distro-region` on WSL2 and `tzutil /s` + `Set-Culture` on Windows).
 
 Security-critical settings (`[security]`, `max_clock_skew_sec`, and local daemon ports) can **only** be modified in the root/Administrator-owned system config (`/etc/claude-guard/config.toml` or `C:\ProgramData\ClaudeWindowsGuard\config.toml`). User-level config (`~/.config/claude-guard/config.toml` or `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml`) safely controls proxy mode, ports, country, and sandbox options:
 
 ```bash
-# Switch from strict v2rayN to Clash Verge / Mihomo / Sing-box / Stashbox
-claude-guard config set proxy.strict_v2rayn false
-claude-guard config set proxy.fallback_ports "7897,7890,10808,6960"
+# Force flexible multi-proxy mode even if v2rayN is installed
+claude-guard config set proxy.mode any
 
 # Enable WSL2 sandbox peer-CLI broker for calling host `codex` / `agy`
 claude-guard config set sandbox.peer_cli true
 
 # Customize target compliance country (default: US)
 claude-guard config set region.expected_country US
+
+# Align system & browser timezone/language on demand
+claude-guard sync-region
 
 # Modify root/Admin-protected security settings
 sudo claude-guard config set --system security.require_official_api true

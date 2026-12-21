@@ -33,6 +33,7 @@ linux_gate = _load_module("linux_gate", REPO_ROOT / "guard/project/gate.py")
 linux_routing = _load_module("linux_routing", REPO_ROOT / "guard/project/routing.py")
 linux_bridge = _load_module("linux_bridge", REPO_ROOT / "guard/project/bridge.py")
 linux_peer = _load_module("linux_peer", REPO_ROOT / "guard/project/peer.py")
+linux_resolver = _load_module("linux_resolver", REPO_ROOT / "guard/resolver.py")
 
 
 class TestCrossPlatformParity(unittest.TestCase):
@@ -254,11 +255,63 @@ class TestLinuxRoutingV2rayN(unittest.TestCase):
         }
         with mock.patch.object(linux_routing, "_load_cfg", return_value=custom_cfg), \
              mock.patch.object(linux_routing, "_win_sys_proxy", return_value=None), \
+             mock.patch.object(linux_routing, "discover_client_proxies", return_value=[]), \
              mock.patch.object(linux_routing, "_tcp_open", side_effect=lambda h, p, timeout=0.35: p == 7897):
             proxy = linux_routing.active_proxy(refresh=True)
             label = linux_routing.proxy_label(proxy)
         self.assertEqual(proxy, ("127.0.0.1", 7897))
-        self.assertIn("Clash/Mihomo", label)
+        self.assertIn("Clash Verge", label)
+
+    def test_auto_mode_discovers_clash_verge_when_v2rayn_absent(self):
+        with tempfile.TemporaryDirectory() as td:
+            verge_yaml = Path(td) / "verge.yaml"
+            verge_yaml.write_text("verge_mixed_port: 17897\n", encoding="utf-8")
+            self.assertEqual(linux_routing._extract_yaml_port(verge_yaml), 17897)
+
+            hiddify_json = Path(td) / "current-config.json"
+            hiddify_json.write_text(json.dumps({"inbounds": [{"type": "mixed", "listen_port": 12334}]}), encoding="utf-8")
+            self.assertEqual(linux_routing._extract_hiddify_port(hiddify_json), 12334)
+
+        linux_routing.invalidate_proxy()
+        auto_cfg = {
+            "proxy": {
+                "mode": "auto",
+                "strict_v2rayn": True,
+                "v2rayn_port": 10808,
+                "v2rayn_dir": "",
+                "fallback_ports": [10808, 7897, 7890],
+            },
+            "region": {"expected_country": "US", "auto_sync_region": True, "confirm_before_sync": True, "max_clock_skew_sec": 60},
+            "sandbox": {"peer_cli": False, "shared_home": True, "font_isolation": True},
+            "security": {"require_official_api": True, "block_bare_flag": True},
+        }
+        with mock.patch.object(linux_routing, "_load_cfg", return_value=auto_cfg), \
+             mock.patch.object(linux_routing, "_find_v2rayn_dir", return_value=None), \
+             mock.patch.object(linux_routing, "_win_sys_proxy", return_value=None), \
+             mock.patch.object(linux_routing, "discover_client_proxies", return_value=[(17897, "Clash Verge")]), \
+             mock.patch.object(linux_routing, "_tcp_open", side_effect=lambda h, p, timeout=0.35: p == 17897):
+            st = linux_routing.v2rayn_state(refresh=True)
+            proxy = linux_routing.active_proxy(refresh=True)
+        self.assertTrue(st["ok"])
+        self.assertFalse(st["strict"])
+        self.assertEqual(st["port"], 17897)
+        self.assertIn("Clash Verge", st["client"])
+        self.assertEqual(proxy, ("127.0.0.1", 17897))
+
+        # Status line shows auto-discovered proxy client cleanly
+        line = linux_gate.format_status_line([""] * 13, {"v2rayn": st, "exit_geo": {"cc": "US", "ip": "198.51.100.1"}})
+        self.assertIn("Clash Verge (17897)", line)
+
+    def test_resolver_reads_configured_fallback_ports(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_file = Path(td) / "config.toml"
+            cfg_file.write_text('[proxy]\nmode = "auto"\nv2rayn_port = 10808\nfallback_ports = [7897, 7890]\n', encoding="utf-8")
+            with mock.patch.object(linux_resolver, "_SYS_CFG", cfg_file), \
+                 mock.patch.object(linux_resolver, "_CFG_CACHE", (0.0, ())):
+                ports = linux_resolver._configured_ports()
+            self.assertEqual(ports[0], 10808)
+            self.assertIn(7897, ports)
+            self.assertIn(7890, ports)
 
 
 class TestLinuxBridgeAndPeer(unittest.TestCase):

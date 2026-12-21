@@ -115,13 +115,15 @@ flowchart LR
    * 宿主机 `iptables-legacy` / `ip6tables-legacy` 拦截 `claudedns.slice` 全部 TCP/UDP 53 & 853 出站（仅放行 IPv4 `127.66.0.53:53`）。
    * 沙箱内覆盖 `/etc/resolv.conf`（指向 `127.66.0.53`）和 `/etc/nsswitch.conf`（`hosts: files dns`），并运行私有 DoH 解析器（支持 Keep-Alive 长连接复用与全局 SSLContext 缓存）将所有 DNS 查询转为 `POST https://cloudflare-dns.com/dns-query` 经本地代理发出，完全绕过并实测封锁 WSL 默认 DNS（`10.255.255.254:53`）及国内 DNS（`223.5.5.5:53`）。
    * 运行时通过沙箱 `127.66.0.53:53` 向权威反射域名（`o-o.myaddr.l.google.com` TXT / `whoami.ds.akahelp.net` TXT）实测上游递归 DNS 出口 IP，并核验该 DNS 出口 IP 与代理出口 IP 归属地均与目标国家（默认 `US`）一致。
-5. **强制 v2rayN（TUN + 全局）或多代理灵活配置、SSRF 防护与故障自动断网（Fail-Closed）**
-   * 沙箱流量仅经 `127.0.0.1:6960` → UNIX socket `/run/claude-bridge` → **默认强制锁定走 `v2rayN (127.0.0.1:10808)`**（彻底无视 Windows 系统代理、`Stashbox 6960` 或 shell 环境变量），同步校验 `TunModeItem.EnableTun=true`、Windows `singbox_tun` 已连接与当前路由为 `全局 / Global`。
-   * 如使用 **Clash Verge / Mihomo（`7897` / `7890`）、Sing-box 或 Stashbox（`6960`）**，只需运行一条命令 `claude-guard config set proxy.strict_v2rayn false`（或写入 `config.toml`），守卫会按 `proxy.fallback_ports` 自动发现本地回环代理，其余 12 项物理隔离、DoH、WebRTC、SSRF 与断网保护照常强制生效。
+5. **零配置自动识别多代理（v2rayN / Clash Verge / Mihomo / FlClash / Hiddify / NekoBox / Sing-box / Stashbox）、SSRF 防护与故障自动断网（Fail-Closed）**
+   * 默认 `proxy.mode = "auto"`：
+     * 若本机安装了 **v2rayN**，自动严格锁定 `v2rayN`（自动读取配置端口 + 实测 `EnableTun=true`、`singbox_tun` 已连接且路由为 `全局/Global`）；
+     * 若本机未安装 v2rayN，自动读取 **Windows 系统代理** 及 **Clash Verge Rev / Mihomo Party / Clash Nyanpasu / FlClash / Hiddify / NekoBox / Sing-box / Stashbox** 配置文件与常见端口，**安装完即可丝滑使用，无需手动查端口**；
+     * 也可随时用 `claude-guard config set proxy.mode any`（或 `v2rayn` / `auto`）手动切换策略，其余 12 项物理隔离、DoH、WebRTC、SSRF 与断网保护始终强制生效。
    * 拒绝纯 IP、非 443 端口、本地域名、内网网段及云元数据地址（如 `169.254.169.254`）；上游代理故障时绝不回退直连。
-6. **系统与浏览器时区、语言、出口 IP 三端统一**
+6. **系统与浏览器时区、语言、出口 IP 三端一键自动对齐**
    * `/etc/wsl.conf` 禁用 Windows 时区自动同步（`useWindowsTimezone=false`），`/etc/profile.d/claude-distro-locale.sh` 防止继承 Windows 终端中文环境。
-   * 启动时自动通过代理探测出口 IP 归属与 IANA 时区，免密调用白名单脚本 `distro-region` 自动同步 Ubuntu 全局时区与 locale，并同步注入沙箱进程与受控无头 Chrome（`claude-browser`），通过 JS 实测 `Intl.DateTimeFormat().resolvedOptions().timeZone` 与 `navigator.language` 回读校验。
+   * 启动时自动探测出口 IP 归属与 IANA 时区：一旦检测到**系统时区、系统语言、浏览器时区或浏览器语言**任意一项与出口不匹配，会弹出友好确认提示——**直接按回车（Enter）或点「确定」即可一键自动完成系统时区 + 系统语言 + 浏览器时区与语言的全部同步与校验**（也可随时运行 `claude-guard sync-region` 手动一键对齐）。
 7. **13 项实时合规检查与三层硬门禁（启动前阻断 + 发消息阻断 + 全域出站阻断）**
    * **启动前硬闸门（Pre-Launch Gate）**：每次运行 `claude`（含 `claude auth`）在拉起真实 CLI 进程前，强制跑完 13 项全检；只要任意一项异常直接打印完整失败报告并拒绝启动 Claude 进程，确保零流量、零本地异常记录。
    * 通过只读挂载 `/etc/claude-code/managed-settings.json`：
@@ -191,8 +193,8 @@ sudo apt-get update && sudo apt-get install -y claude-guard
 **或直接下载 GitHub Releases 中的 `.deb` 包安装**：
 
 ```bash
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.0.0_all.deb
-sudo apt-get install -y ./claude-guard_1.0.0_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.0_all.deb
+sudo apt-get install -y ./claude-guard_1.1.0_all.deb
 ```
 
 > `.deb` 安装后会自动预建字体缓存、安装 `/etc/claude-guard/config.toml`（升级时保留你的配置）、绑定当前 `sudo` 用户的 `~/.local/bin/claude` 与 `~/.npm-global/bin/claude` 并启动 systemd 服务。若以纯 `root` 身份安装或后续新建了用户，可执行 `sudo /usr/share/claude-guard/configure-user.sh --user <username>` 完成绑定。
@@ -248,6 +250,7 @@ claude-guard config show [--json]              # 查看合并后的生效配置
 claude-guard config path                       # 查看系统级与用户级 config.toml 路径
 claude-guard config get <section.key>          # 读取单个生效配置项
 claude-guard config set [--system] <k> <v>     # 修改用户级配置（安全项须加 --system 与 sudo/管理员权限）
+claude-guard sync-region                       # 一键将系统时区、系统语言与浏览器区域同步至当前出口 IP
 claude-guard firewall status                   # 检查 cgroup/iptables（Linux）或 WFP 规则（Windows）
 claude-guard logs                              # 查看最近守卫与沙箱日志（Linux）
 claude-guard update                            # 经守卫代理安全升级 Claude Code CLI 并自动重锁入口
@@ -267,9 +270,9 @@ claude-guard update                            # 经守卫代理安全升级 Cla
 ### 常见自定义场景
 
 ```bash
-# 1. 使用 Clash Verge / Mihomo (7897/7890) 或 Sing-box / Stashbox (6960) 替代严格 v2rayN
-claude-guard config set proxy.strict_v2rayn false
-claude-guard config set proxy.fallback_ports "7897,7890,10808,6960"
+# 1. 多代理模式（默认 auto 已自动识别未装 v2rayN 时的 Clash/Mihomo/FlClash/Hiddify/NekoBox/系统代理；
+#    若本机同时装了 v2rayN 但想改用 Clash 等，可显式设为 any）
+claude-guard config set proxy.mode any
 
 # 2. 开启 WSL 沙箱内调用宿主机 codex / agy 多 AI 协作桥接
 claude-guard config set sandbox.peer_cli true
@@ -277,7 +280,10 @@ claude-guard config set sandbox.peer_cli true
 # 3. 切换目标合规出口国家（默认 US；仅当你的 Claude 账号对应地区需要时修改）
 claude-guard config set region.expected_country US
 
-# 4. 管理员/root 修改安全策略示例（必须显式 --system + sudo）
+# 4. 跳过区域不匹配时的回车确认、改为静默自动同步（按需）
+claude-guard config set region.confirm_before_sync false
+
+# 5. 管理员/root 修改安全策略示例（必须显式 --system + sudo）
 sudo claude-guard config set --system security.require_official_api true
 ```
 
