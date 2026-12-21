@@ -308,8 +308,8 @@ def _sanitize_env(cfg: dict[str, dict[str, Any]], meta: dict[str, Any]) -> dict[
 
     for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
         env[k] = proxy_url
-    env["NO_PROXY"] = "127.0.0.1,localhost"
-    env["no_proxy"] = "127.0.0.1,localhost"
+    env["NO_PROXY"] = "127.0.0.1,localhost,::1"
+    env["no_proxy"] = "127.0.0.1,localhost,::1"
     env["DISABLE_AUTOUPDATER"] = "1"
     env["CLAUDE_GUARD_ACTIVE"] = "1"
 

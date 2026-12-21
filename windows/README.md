@@ -35,6 +35,9 @@
    * 通过无头 Chrome/Edge（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--enforce-webrtc-ip-permission-check`、`--proxy-server=http://127.0.0.1:18960`）实测 JS 时区、`navigator.language`/`languages`、定位权限 `denied`、WebRTC ICE `srflx=0` & `non_loopback=0` 以及宿主/终端/浏览器三端美国出口 IP 一致性；
    * 通过 `127.0.0.1:18053` 查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口与代理出口归属地均为 `US`；
    * 使用 Windows `Job Object`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）托管子进程生命周期。
+5. **零额外能力阉割（原生跨会话与多 AI CLI 协同）**
+   * Windows Defender Firewall 规则仅精确绑定真实 `claude.exe` 与 `guard-probe.exe`，不做文件系统/PID 隔离；
+   * `claude` 原生共用 `%USERPROFILE%\.claude` 与本地进程空间（可直接 `/resume`、`/agents` 查看/协作其他 Windows 会话），并可直接调用本机已安装的 `codex`、`agy`、`git`、`wsl` 等 CLI 工具（无需 WSL 版的 `peer-cli` 桥接）。
 
 ---
 

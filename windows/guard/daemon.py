@@ -16,6 +16,36 @@ from . import bridge, gate, measure, resolver
 from .config import load_config, runtime_dir
 
 
+def make_authorizer(monitor: gate.Monitor):
+    async def authorize(header: bytes) -> bool:
+        words = header.split(b"\r\n", 1)[0].split()
+        if len(words) < 2 or words[0] != b"CONNECT":
+            return False
+        host = words[1].split(b":")[0].decode("ascii", "ignore").lower()
+        if not host or not re.search(r"[a-z]", host):
+            return False
+        # Allow trace probe domain ONLY during an active gate check (resolver and ipwho.is
+        # talk directly to the verified upstream proxy and never need port 18960 bypass).
+        if host == "www.cloudflare.com" and monitor.lock.locked():
+            return True
+
+        age = time.monotonic() - monitor.checked
+        failed = any(monitor.items)
+        # Fail-closed immediately while an initial or failing check holds monitor.lock:
+        # awaiting monitor.lock here deadlocks HeadlessChrome's proxy socket pool when
+        # Chrome initiates background connections (gstatic/accounts/google) during check #10.
+        if monitor.lock.locked() and (monitor.checked == 0 or failed):
+            return False
+
+        if monitor.checked == 0 or age > 900 or (failed and age >= gate.FAIL_RETRY_SEC):
+            await monitor.check(fast=(monitor.checked > 0))
+        elif age > 300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
+            monitor.refresh = asyncio.create_task(monitor.check(fast=True))
+        return not any(monitor.items)
+
+    return authorize
+
+
 async def run_daemon() -> int:
     cfg = load_config()["proxy"]
     guard_proxy_port = int(cfg.get("guard_proxy_port") or 18960)
@@ -51,31 +81,7 @@ async def run_daemon() -> int:
         shutdown_token=token,
         shutdown_cb=request_stop,
     )
-
-    async def authorize(header: bytes) -> bool:
-        words = header.split(b"\r\n", 1)[0].split()
-        if len(words) < 2 or words[0] != b"CONNECT":
-            return False
-        host = words[1].split(b":")[0].decode("ascii", "ignore").lower()
-        if not host or not re.search(r"[a-z]", host):
-            return False
-        # Allow trace probe domain ONLY during an active gate check (resolver and ipwho.is
-        # talk directly to the verified upstream proxy and never need port 18960 bypass).
-        if host == "www.cloudflare.com" and monitor.lock.locked():
-            return True
-
-        age = time.monotonic() - monitor.checked
-        failed = any(monitor.items)
-        if monitor.checked == 0 or age > 900 or (failed and (age >= gate.FAIL_RETRY_SEC or monitor.lock.locked())):
-            if monitor.lock.locked():
-                async with monitor.lock:
-                    pass
-            age = time.monotonic() - monitor.checked
-            if monitor.checked == 0 or age > 900 or (any(monitor.items) and age >= gate.FAIL_RETRY_SEC):
-                await monitor.check(fast=(monitor.checked > 0))
-        elif age > 300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
-            monitor.refresh = asyncio.create_task(monitor.check(fast=True))
-        return not any(monitor.items)
+    authorize = make_authorizer(monitor)
 
     # Let resolver talk directly to the verified active upstream proxy (single-hop encrypted DoH, zero deadlock)
     os.environ.pop("CLAUDE_DOH_PROXY_PORT", None)

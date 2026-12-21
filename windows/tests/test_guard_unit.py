@@ -10,7 +10,7 @@ import unittest
 WIN_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(WIN_ROOT))
 
-from guard import bridge, browser, config, firewall, gate, launcher, panel, resolver, routing
+from guard import bridge, browser, config, daemon, firewall, gate, launcher, panel, resolver, routing
 
 
 class TestConfigAndTimezone(unittest.TestCase):
@@ -129,6 +129,27 @@ class TestBridgeSSRFAndConnect(unittest.TestCase):
 
         out = asyncio.run(run())
         self.assertIn(b"403 Guard blocked", out)
+
+    def test_daemon_authorizer_fails_closed_without_deadlock_during_initial_check(self):
+        async def run():
+            mon = gate.Monitor()
+            auth = daemon.make_authorizer(mon)
+            async with mon.lock:
+                # Non-probe hosts (e.g. Chrome's background gstatic/google sockets) must
+                # immediately return False instead of awaiting mon.lock and deadlocking #10.
+                gstatic_ok = await asyncio.wait_for(
+                    auth(b"CONNECT www.gstatic.com:443 HTTP/1.1\r\nHost: www.gstatic.com:443\r\n\r\n"),
+                    timeout=0.5,
+                )
+                cf_ok = await asyncio.wait_for(
+                    auth(b"CONNECT www.cloudflare.com:443 HTTP/1.1\r\nHost: www.cloudflare.com:443\r\n\r\n"),
+                    timeout=0.5,
+                )
+                return gstatic_ok, cf_ok
+
+        gstatic_ok, cf_ok = asyncio.run(run())
+        self.assertFalse(gstatic_ok)
+        self.assertTrue(cf_ok)
 
 
 class TestFirewallRuleParsing(unittest.TestCase):
