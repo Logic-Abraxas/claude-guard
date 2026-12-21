@@ -4,7 +4,7 @@
   <a href="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml"><img src="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/Logic-Abraxas/claude-guard/releases"><img src="https://img.shields.io/github/v/release/Logic-Abraxas/claude-guard?display_name=tag&sort=semver" alt="Release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/platform-WSL2%20%7C%20Ubuntu%20%7C%20Windows%2010%2F11-brightgreen.svg" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20WSL2%20%7C%20Ubuntu-brightgreen.svg" alt="Platforms" />
   <img src="https://img.shields.io/badge/deps-zero%20pip%20(Python%20stdlib)-orange.svg" alt="Zero pip dependencies" />
 </p>
 
@@ -12,105 +12,57 @@
   <a href="README.md">简体中文</a> | <strong>English</strong> | <a href="windows/README.md">Windows Native Docs</a> | <a href="SECURITY.md">Security Model</a> | <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-A cross-platform **fail-closed network isolation, region/timezone alignment, and 13-point real-time compliance guard** for **Claude Code CLI** on **WSL2 / Ubuntu Linux** and **native Windows 10 / 11**.
+A cross-platform **fail-closed network isolation, zero-config multi-proxy auto-discovery, one-click region/language alignment, and 13-point real-time compliance guard** for **Claude Code CLI** on **native Windows 10 / 11** and **WSL2 / Ubuntu Linux** (pure Python stdlib, zero `pip` dependencies).
 
-Both platforms share the exact same 13-point compliance model, a unified `claude-guard` management CLI, tiered Admin/User `config.toml` configuration, and zero third-party `pip` dependencies (Python standard library only). If any core compliance check fails, Claude Guard blocks launch, blocks prompt submission (`UserPromptSubmit` hook), and blocks outbound HTTPS proxy tunnels (`403 Guard blocked`) — zero direct fallback, zero leaks.
-
----
-
-## Cross-Platform Architecture
-
-```mermaid
-flowchart LR
-  User["User / Terminal\nclaude & claude-guard"] --> Entry{"Platform Guard Entry\n(Admin/Root-Locked Shim)"}
-
-  subgraph WSL["WSL2 / Ubuntu Linux"]
-    direction TB
-    L1["claudedns.slice + iptables-legacy\nBlock non-DoH DNS & IPv6"]
-    L2["unshare --net + bwrap + libseccomp\nlo-only netns, zero default route"]
-    L3["127.0.0.1:6960 -> UDS Bridge\n192-bit GUARD AUTH + DoH 127.66.0.53:53"]
-    L1 --> L2 --> L3
-  end
-
-  subgraph WIN["Windows 10 / 11 Native"]
-    direction TB
-    W1["WFP Firewall Outbound Block\nIPv4 non-loopback + 100% IPv6"]
-    W2["ProgramData ACL + Job Object\nOfficial managed-settings.json"]
-    W3["127.0.0.1:18960 Authorized Proxy\n+ Local DoH 127.0.0.1:18053"]
-    W1 --> W2 --> W3
-  end
-
-  Entry --> WSL
-  Entry --> WIN
-
-  subgraph GATE["Shared 13-Point Fail-Closed Gate & Tiered config.toml"]
-    direction TB
-    G1["Pre-Launch Gate (13/13)"]
-    G2["UserPromptSubmit Hook (block on fail)"]
-    G3["<1ms Proxy authorize() on every CONNECT :443"]
-  end
-
-  WSL --> GATE
-  WIN --> GATE
-  GATE --> Upstream["Upstream Proxy\nv2rayN TUN+Global / Clash / Mihomo / Sing-box"]
-  Upstream --> API["Official Anthropic API\n(Aligned Exit IP + DoH + TZ/Locale)"]
-```
-
-| Capability | WSL2 / Ubuntu Linux (`.deb` / APT / `install.sh`) | Windows 10 / 11 Native (`bootstrap.ps1` / Release ZIP / Scoop) |
-|---|---|---|
-| **Kernel-level Isolation** | `claudedns.slice` cgroup + `unshare --net` + `bwrap` + `libseccomp` + `iptables/ip6tables-legacy` | Windows Defender Firewall (WFP) per-executable outbound block (non-loopback IPv4 + 100% IPv6) + `Job Object` lifecycle |
-| **Mandatory Entry Lock** | `~/.local/bin/claude` & `~/.npm-global/bin/claude` symlinked to `/usr/local/lib/claude-dns-guard/entry` (self-healing) | Admin-ACL `C:\ProgramData\ClaudeWindowsGuard\bin\claude.exe` prepended to User `PATH` (auto-relocked on update) |
-| **Encrypted Local DoH** | `127.66.0.53:53` (`claude-doh.service` + sandbox `/etc/resolv.conf`) | `127.0.0.1:18053` (`ResilientUdpServer` + TCP DoH) |
-| **Authorized HTTPS Proxy** | `127.0.0.1:6960` -> UDS `/run/claude-bridge` (192-bit per-session `GUARD AUTH`) | `127.0.0.1:18960` (SSRF filtering, public `:443` only, `<1ms` hot-path gate) |
-| **Managed Policy** | Read-only `/etc/claude-code/managed-settings.json` | Admin-ACL `C:\Program Files\ClaudeCode\managed-settings.json` + native `<15ms` `gate-client.exe` |
-| **Tiered Configuration** | `/etc/claude-guard/config.toml` + `~/.config/claude-guard/config.toml` | `C:\ProgramData\ClaudeWindowsGuard\config.toml` + `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` |
-| **Unified CLI** | `claude-guard version \| status \| check \| doctor \| config \| firewall \| logs \| update` | Matching `claude-guard` subcommands (`--json`, `daemon`, `sync-tz`) |
+<p align="center">
+  <img src="assets/claude-ojousama-ban.png" width="380" alt="Claude Guard" />
+</p>
 
 ---
 
-## 13-Point Real-Time Compliance Checklist
+## Quick Install (Windows 10/11 & WSL2 / Ubuntu)
 
-| # | Check | What Is Empirically Verified |
-|---|---|---|
-| 1 | **Outbound Isolation** | No public route / `lo`-only netns (Linux) or WFP outbound block (Windows); direct `1.1.1.1:443` fails |
-| 2 | **Proxy Connectivity** | `https://www.cloudflare.com/cdn-cgi/trace` succeeds through Guard proxy and returns IPv4 |
-| 3 | **DNS Leak Protection** | Local DoH resolves cleanly; direct UDP/TCP `53` & `853` to `1.1.1.1`, WSL DNS, and `223.5.5.5` are blocked |
-| 4 | **System TZ & Locale** | Host, sandbox/CLI env, system timezone, and locale match exit region; UTC clock skew `<= max_clock_skew_sec` (default `60s`) |
-| 5 | **Browser TZ, Locale & Isolation** | Headless Chrome JS `Intl.DateTimeFormat`, `navigator.language(s)`, geolocation (`denied`), and Latin-only font isolation (`CJK=0`) pass |
-| 6 | **Host Management Interfaces** | `/init`, `/run/WSL`, `docker.sock`, user D-Bus hidden (Linux) or ACL/managed policy verified (Windows); RFC1918 & `169.254.169.254` blocked |
-| 7 | **Proxy Outage Fail-Closed** | Broken proxy returns failure immediately; `outage_check()` verifies zero direct fallback |
-| 8 | **Public UDP Block** | UDP probes to public NTP (`123`) and STUN (`3478`, `19302`) are rejected by kernel |
-| 9 | **IPv6 Block** | IPv6 disabled / blocked 100%; direct `2606:4700:4700::1111:443` fails |
-| 10 | **Exit IP & Country Parity** | Host, CLI `curl`, and headless browser observe the exact same exit IP matching `region.expected_country` (default `US`) |
-| 11 | **WebRTC Anti-Leak** | Chrome runs `disable_non_proxied_udp`; live JS `RTCPeerConnection` asserts `srflx=0` and zero non-loopback ICE candidates |
-| 12 | **Recursive DNS Exit Geo** | Local DoH queries `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT to verify upstream recursive DNS exit country matches target country |
-| 13 | **Upstream Proxy Policy** | Strict mode enforces `v2rayN` (`EnableTun=true`, `singbox_tun` up, `Global` routing); flexible mode verifies local loopback proxy readiness |
+> **Out-of-the-Box Highlights (v1.1.0+)**
+> * **Zero-Config Multi-Proxy Discovery (`proxy.mode = "auto"`)**: Enforces strict `v2rayN` (TUN + Global) automatically when `v2rayN` is installed, and seamlessly auto-discovers **Clash Verge Rev, Mihomo Party, Clash Nyanpasu, FlClash, Hiddify, NekoBox/NekoRay, Sing-box, Stashbox**, and Windows System Proxy ports otherwise — no manual port lookup needed.
+> * **One-Click / Press-Enter Region Alignment**: Whenever system timezone, system language, or browser timezone/language mismatches the exit IP, press **Enter** (or click **OK**) to automatically align all four settings (preserving Windows IME without logout).
 
----
+### 1. Windows 10 / 11 Native (Administrator PowerShell)
 
-## Installation
+**Prerequisites**: Official native [Claude Code CLI](https://claude.ai/install.ps1) (`irm https://claude.ai/install.ps1 | iex`), Python 3.9+, Chrome or Edge, and an active proxy.
 
-### WSL2 / Ubuntu Linux
+1. Open **Terminal (Administrator)** / **PowerShell (Administrator)** and run the verified one-liner (downloads the latest Release ZIP and verifies `SHA256SUMS.txt`):
+   ```powershell
+   irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
+   ```
+   *(Offline Release ZIP, Scoop manifest [`packaging/scoop/claude-guard.json`](packaging/scoop/claude-guard.json), and source install instructions are in [`windows/README.md`](windows/README.md).)*
 
-#### Option 1 (Recommended): APT Repository or `.deb` Package
+2. Open a **new standard (non-admin)** terminal and verify:
+   ```powershell
+   where.exe claude          # First line: C:\ProgramData\ClaudeWindowsGuard\bin\claude.exe
+   claude-guard version
+   claude-guard check        # Should pass 13/13
+   ```
+
+### 2. WSL2 / Ubuntu Linux
+
+**Prerequisites**: WSL2 Ubuntu (`networkingMode=mirrored` recommended), official Claude Code CLI (`npm install -g @anthropic-ai/claude-code`), Linux Google Chrome (`/opt/google/chrome/chrome`), and an active proxy.
+
+#### Option A (Recommended): Signed GitHub Pages APT Repository
 
 ```bash
-# Add the free GitHub Pages APT repository (auto-updates via apt upgrade)
 curl -fsSL https://logic-abraxas.github.io/claude-guard/gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/claude-guard.gpg
 echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas.github.io/claude-guard stable main" | sudo tee /etc/apt/sources.list.d/claude-guard.list
 sudo apt-get update && sudo apt-get install -y claude-guard
 ```
 
-Or install a `.deb` package directly from [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases):
+#### Option B: Direct `.deb` or Source Install
 
 ```bash
+# Direct .deb from GitHub Releases
 curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.0_all.deb
 sudo apt-get install -y ./claude-guard_1.1.0_all.deb
-```
 
-#### Option 2: Install from Source
-
-```bash
+# Or from source
 git clone https://github.com/Logic-Abraxas/claude-guard.git
 cd claude-guard
 sudo ./install.sh --install-deps
@@ -125,58 +77,82 @@ claude-guard status
 claude-guard check
 ```
 
-### Windows 10 / 11 Native (Administrator PowerShell)
+### 3. Upgrading Cheat Sheet
 
-#### Option 1 (Recommended): One-Line Verified Bootstrap
-
-```powershell
-irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
-```
-
-`bootstrap.ps1` fetches the latest `claude-guard-windows-v*.zip` from GitHub Releases, verifies its SHA-256 against `SHA256SUMS.txt`, and invokes `install.ps1`.
-
-#### Option 2: Release ZIP, Scoop, or Source Checkout
-
-* **Release ZIP**: Download `claude-guard-windows-v*.zip` from [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases), extract, and run `powershell -ExecutionPolicy Bypass -File .\install.ps1` as Administrator.
-* **Scoop**: Use [`packaging/scoop/claude-guard.json`](packaging/scoop/claude-guard.json).
-* **From source**: Clone the repo and run `.\windows\install.ps1` in Administrator PowerShell.
-
-Open a **new standard (non-admin)** terminal and verify:
-
-```powershell
-where.exe claude
-claude-guard version
-claude-guard check
-claude-guard doctor
-```
+| Target | WSL2 / Ubuntu | Windows 10 / 11 |
+|---|---|---|
+| **Upgrade Claude Code CLI** (via guard proxy + auto-relock) | `claude update` or `claude-guard update` | `claude update` or `claude-guard update` |
+| **Upgrade Claude Guard itself** (keeps `config.toml`) | APT: `sudo apt-get update && sudo apt-get upgrade claude-guard`<br>Source: `git pull && sudo ./install.sh` | Re-run in Admin PowerShell:<br>`irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 \| iex` |
 
 ---
 
-## Unified `claude-guard` CLI
+## Cross-Platform Architecture
+
+```mermaid
+flowchart LR
+  User["User / Terminal\nclaude & claude-guard"] --> Entry{"Platform Guard Entry\n(Admin/Root-Locked Shim)"}
+
+  subgraph WIN["Windows 10 / 11 Native"]
+    direction TB
+    W1["WFP Firewall Outbound Block\nIPv4 non-loopback + 100% IPv6"]
+    W2["ProgramData ACL + Job Object\nOfficial managed-settings.json"]
+    W3["127.0.0.1:18960 Authorized Proxy\n+ Local DoH 127.0.0.1:18053"]
+    W1 --> W2 --> W3
+  end
+
+  subgraph WSL["WSL2 / Ubuntu Linux"]
+    direction TB
+    L1["claudedns.slice + iptables-legacy\nBlock non-DoH DNS & IPv6"]
+    L2["unshare --net + bwrap + libseccomp\nlo-only netns, zero default route"]
+    L3["127.0.0.1:6960 -> UDS Bridge\n192-bit GUARD AUTH + DoH 127.66.0.53:53"]
+    L1 --> L2 --> L3
+  end
+
+  Entry --> WIN
+  Entry --> WSL
+
+  subgraph GATE["Shared 13-Point Fail-Closed Gate & Tiered config.toml"]
+    direction TB
+    G1["Pre-Launch Gate (13/13) + One-Click Region Sync"]
+    G2["UserPromptSubmit Hook (block on fail)"]
+    G3["<1ms Proxy authorize() on every CONNECT :443"]
+  end
+
+  WIN --> GATE
+  WSL --> GATE
+  GATE --> Upstream["Auto-Discovered Upstream Proxy\nv2rayN / Clash Verge / Mihomo / FlClash / Hiddify / NekoBox / Sing-box"]
+  Upstream --> API["Official Anthropic API\n(Aligned Exit IP + DoH + TZ/Locale)"]
+```
+
+| Capability | Windows 10 / 11 Native | WSL2 / Ubuntu Linux |
+|---|---|---|
+| **Kernel-level Isolation** | Windows Defender Firewall (WFP) per-executable outbound block (non-loopback IPv4 + 100% IPv6) + `Job Object` | `claudedns.slice` cgroup + `unshare --net` + `bwrap` + `libseccomp` + `iptables/ip6tables-legacy` |
+| **Mandatory Entry Lock** | Admin-ACL `C:\ProgramData\ClaudeWindowsGuard\bin\claude.exe` prepended to User `PATH` | `~/.local/bin/claude` & `~/.npm-global/bin/claude` symlinked to `/usr/local/lib/claude-dns-guard/entry` |
+| **Encrypted Local DoH** | `127.0.0.1:18053` (`ResilientUdpServer` + TCP DoH) | `127.66.0.53:53` (`claude-doh.service` + sandbox `/etc/resolv.conf`) |
+| **Authorized HTTPS Proxy** | `127.0.0.1:18960` (SSRF filtering, public `:443` only, `<1ms` hot-path gate) | `127.0.0.1:6960` -> UDS `/run/claude-bridge` (192-bit per-session `GUARD AUTH`) |
+| **Managed Policy** | Admin-ACL `C:\Program Files\ClaudeCode\managed-settings.json` + `<15ms` `gate-client.exe` | Read-only `/etc/claude-code/managed-settings.json` |
+| **Tiered Configuration** | `C:\ProgramData\ClaudeWindowsGuard\config.toml` + `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml` | `/etc/claude-guard/config.toml` + `~/.config/claude-guard/config.toml` |
+
+---
+
+## Unified `claude-guard` CLI & Tiered `config.toml`
 
 ```bash
 claude-guard version                         # Print version & platform
 claude-guard status [--json]                 # Quick service/daemon, proxy, and config summary
 claude-guard check [--json]                  # Full empirical 13-point compliance check
-claude-guard doctor [--json]                 # Diagnose entry shims, firewall, services, v2rayN, Chrome, config
+claude-guard doctor [--json]                 # Diagnose entry shims, firewall, services, proxy, Chrome, config
+claude-guard sync-region                     # Align system TZ, system language & browser region to exit IP
 claude-guard config show [--json]            # Show effective merged config
 claude-guard config path                     # Show system & user config.toml paths
 claude-guard config get <section.key>        # Read one config key
 claude-guard config set [--system] <k> <v>   # Update user config (or root/Admin --system policy)
-claude-guard sync-region                     # Align system TZ, system language & browser region to exit IP
 claude-guard firewall status                 # Check cgroup/iptables (Linux) or WFP rules (Windows)
 claude-guard logs                            # Inspect recent guard & sandbox logs (Linux)
 claude-guard update                          # Safely upgrade Claude Code CLI through the guard proxy
 ```
 
----
-
-## Tiered `config.toml`, Zero-Config Proxy Discovery & One-Click Region Sync
-
-* **Zero-Config Multi-Proxy Discovery (`proxy.mode = "auto"`, default)**: Enforces strict `v2rayN` (TUN + Global) automatically when `v2rayN` is installed, and seamlessly auto-discovers **Clash Verge Rev, Mihomo Party, Clash Nyanpasu, FlClash, Hiddify, NekoBox/NekoRay, Sing-box, Stashbox**, and Windows System Proxy ports when `v2rayN` is not installed.
-* **One-Click / Press-Enter Region Alignment**: Whenever system timezone, system locale, or browser timezone/language mismatches the exit IP, Claude Guard prompts interactively — pressing **Enter** or clicking **OK** aligns all four settings automatically (using `distro-region` on WSL2 and `tzutil /s` + `Set-Culture` on Windows).
-
-Security-critical settings (`[security]`, `max_clock_skew_sec`, and local daemon ports) can **only** be modified in the root/Administrator-owned system config (`/etc/claude-guard/config.toml` or `C:\ProgramData\ClaudeWindowsGuard\config.toml`). User-level config (`~/.config/claude-guard/config.toml` or `%LOCALAPPDATA%\ClaudeWindowsGuard\config.toml`) safely controls proxy mode, ports, country, and sandbox options:
+Security-critical settings (`[security]`, `max_clock_skew_sec`, and local daemon ports) can **only** be modified in the root/Administrator-owned system config. User-level config safely controls proxy mode, ports, country, and sandbox options:
 
 ```bash
 # Force flexible multi-proxy mode even if v2rayN is installed
@@ -195,7 +171,25 @@ claude-guard sync-region
 sudo claude-guard config set --system security.require_official_api true
 ```
 
-See [`system/config.example.toml`](system/config.example.toml) and [`windows/config.example.toml`](windows/config.example.toml) for all keys.
+---
+
+## 13-Point Real-Time Compliance Checklist
+
+| # | Check | What Is Empirically Verified |
+|---|---|---|
+| 1 | **Outbound Isolation** | No public route / `lo`-only netns (Linux) or WFP outbound block (Windows); direct `1.1.1.1:443` fails |
+| 2 | **Proxy Connectivity** | `https://www.cloudflare.com/cdn-cgi/trace` succeeds through Guard proxy and returns IPv4 |
+| 3 | **DNS Leak Protection** | Local DoH resolves cleanly; direct UDP/TCP `53` & `853` to `1.1.1.1`, WSL DNS, and `223.5.5.5` are blocked |
+| 4 | **System TZ & Locale** | System timezone and locale match exit region; UTC clock skew `<= max_clock_skew_sec` (default `60s`) |
+| 5 | **Browser TZ, Locale & Isolation** | Headless Chrome JS `Intl.DateTimeFormat`, `navigator.language(s)`, geolocation (`denied`), and Latin-only font isolation (`CJK=0`) pass |
+| 6 | **Host Management Interfaces** | `/init`, `/run/WSL`, `docker.sock`, user D-Bus hidden (Linux) or ACL/managed policy verified (Windows); RFC1918 & `169.254.169.254` blocked |
+| 7 | **Proxy Outage Fail-Closed** | Broken proxy fails immediately; `outage_check()` verifies zero direct fallback |
+| 8 | **Public UDP Block** | UDP probes to public NTP (`123`) and STUN (`3478`, `19302`) are rejected by kernel |
+| 9 | **IPv6 Block** | IPv6 disabled / blocked 100%; direct `2606:4700:4700::1111:443` fails |
+| 10 | **Exit IP & Country Parity** | Host, CLI `curl`, and headless browser observe the exact same exit IP matching `region.expected_country` (default `US`) |
+| 11 | **WebRTC Anti-Leak** | Chrome runs `disable_non_proxied_udp`; live JS `RTCPeerConnection` asserts `srflx=0` and zero non-loopback ICE candidates |
+| 12 | **Recursive DNS Exit Geo** | Local DoH queries `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT to verify upstream recursive DNS exit country matches target country |
+| 13 | **Upstream Proxy Policy** | `v2rayN` mode enforces `EnableTun=true`, `singbox_tun` up, and `Global` routing; `auto`/`any` mode verifies discovered local loopback proxy readiness |
 
 ---
 
