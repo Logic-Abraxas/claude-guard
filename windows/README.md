@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 > * `-UpstreamPort <port>`：上游代理端口（默认 `10808`）
 > * `-SkipTask`：不注册开机登录自启计划任务（守卫后台仍会在首次运行 `claude` 时按需拉起）
 
-### 2. 打开新终端执行 13 项实机验收
+### 2. 打开新**普通（非管理员）**终端执行 13 项实机验收
 
 ```powershell
 where.exe claude
@@ -83,7 +83,7 @@ claude --session-check
 claude-guard doctor
 ```
 
-### 3. 运行全量防火墙与断线保护实机测试
+### 3. 运行全量防火墙与断线保护实机测试（普通 PowerShell）
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\verify-firewall.ps1

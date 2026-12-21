@@ -42,8 +42,9 @@ jobs:
           $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\csc-out" -Force | Out-Null
           foreach ($src in @("ClaudeShim.cs", "GateClient.cs", "GuardProbe.cs")) {
+            $srcPath = (Resolve-Path (Join-Path "windows\src" $src)).Path
             $out = Join-Path "$env:RUNNER_TEMP\csc-out" ($src -replace '\.cs$', '.exe')
-            & $csc /nologo /warnaserror /optimize+ /target:exe "/out:$out" "windows/src/$src"
+            & $csc /nologo /warnaserror /optimize+ /target:exe "/out:$out" $srcPath
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
       - name: PowerShell syntax check

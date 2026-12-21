@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import ipaddress
 import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -130,6 +132,15 @@ def analyze_webrtc(raw: Any) -> dict[str, Any]:
     }
 
 
+def _is_windows_admin() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 def _browser_args(browser_exe: Path, user_data_dir: str, proxy_port: int, lang: str, url: str, virtual_time_ms: int | None = None) -> list[str]:
     args = [
         str(browser_exe),
@@ -156,6 +167,10 @@ def _browser_args(browser_exe: Path, user_data_dir: str, proxy_port: int, lang: 
         f"--lang={lang}",
         f"--accept-lang={lang}",
     ]
+    if _is_windows_admin():
+        # Chrome's AppContainer/LPAC NetworkServiceSandbox cannot access Admin-owned
+        # ephemeral user-data-dir on Windows 11 when launched from an elevated shell.
+        args.append("--disable-features=NetworkServiceSandbox")
     if virtual_time_ms:
         args.append(f"--virtual-time-budget={int(virtual_time_ms)}")
     args.extend(["--dump-dom", url])
