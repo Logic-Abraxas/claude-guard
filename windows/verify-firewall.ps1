@@ -9,6 +9,8 @@ param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 $InstallBase = "C:\ProgramData\ClaudeWindowsGuard"
 $BinDir = Join-Path $InstallBase "bin"
@@ -128,6 +130,9 @@ Assert-Test "Daemon stopped -> Guard Proxy unreachable AND direct internet/DNS/U
 & $GuardCli daemon start | Out-Null
 $recoverOut = & $ClaudeShim --session-check 2>&1 | Out-String
 $recoverExit = $LASTEXITCODE
+if ($recoverExit -ne 0 -or $recoverOut -notmatch "13/13") {
+    Write-Output $recoverOut
+}
 Assert-Test "Daemon restarted -> recovers to 13/13" ($recoverExit -eq 0 -and $recoverOut -match "13/13") "exit=$recoverExit"
 
 Write-Output "============================================================"

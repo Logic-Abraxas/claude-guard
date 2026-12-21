@@ -15,50 +15,62 @@ from urllib.parse import quote
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 WEBRTC_JS = """<body><script>
-(async () => {
-  const locale = [Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language];
-  const languages = Array.from(navigator.languages || []);
-  let geo_perm = 'unknown';
-  try {
-    const perm = await navigator.permissions.query({name: 'geolocation'});
-    geo_perm = perm.state;
-  } catch (e) {
-    geo_perm = 'error';
-  }
-  const candidates = [];
-  let state = 'init';
-  let error = '';
-  try {
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        {urls: 'stun:stun.l.google.com:19302'},
-        {urls: 'stun:stun.cloudflare.com:3478'}
-      ]
-    });
-    pc.createDataChannel('guard-probe');
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 300);
-      pc.onicecandidate = (e) => {
-        if (e.candidate && e.candidate.candidate) {
-          candidates.push(e.candidate.candidate);
-        } else if (!e.candidate) {
+(() => {
+  let finished = false;
+  // Keep a lightweight async data: fetch active while Chromium Mojo IPC
+  // (permissions.query + RTCPeerConnection) runs so --virtual-time-budget
+  // does not fast-forward and dump the DOM before the async probe resolves.
+  (async () => {
+    for (let i = 0; i < 2000 && !finished; i++) {
+      try { await fetch('data:text/plain,' + i); } catch (e) { break; }
+    }
+  })();
+  (async () => {
+    const locale = [Intl.DateTimeFormat().resolvedOptions().timeZone, navigator.language];
+    const languages = Array.from(navigator.languages || []);
+    let geo_perm = 'unknown';
+    try {
+      const perm = await navigator.permissions.query({name: 'geolocation'});
+      geo_perm = perm.state;
+    } catch (e) {
+      geo_perm = 'error';
+    }
+    const candidates = [];
+    let state = 'init';
+    let error = '';
+    try {
+      const pc = new RTCPeerConnection({
+        iceServers: [
+          {urls: 'stun:stun.l.google.com:19302'},
+          {urls: 'stun:stun.cloudflare.com:3478'}
+        ]
+      });
+      pc.createDataChannel('guard-probe');
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 300);
+        pc.onicecandidate = (e) => {
+          if (e.candidate && e.candidate.candidate) {
+            candidates.push(e.candidate.candidate);
+          } else if (!e.candidate) {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+        pc.createOffer().then(o => pc.setLocalDescription(o)).catch((err) => {
+          error = String(err);
           clearTimeout(timer);
           resolve();
-        }
-      };
-      pc.createOffer().then(o => pc.setLocalDescription(o)).catch((err) => {
-        error = String(err);
-        clearTimeout(timer);
-        resolve();
+        });
       });
-    });
-    state = pc.iceGatheringState || 'done';
-    pc.close();
-  } catch (e) {
-    state = 'error';
-    error = String(e);
-  }
-  document.body.textContent = JSON.stringify({locale, languages, geo_perm, webrtc: {done: !error, state, error, candidates}});
+      state = pc.iceGatheringState || 'done';
+      pc.close();
+    } catch (e) {
+      state = 'error';
+      error = String(e);
+    }
+    document.body.textContent = JSON.stringify({locale, languages, geo_perm, webrtc: {done: !error, state, error, candidates}});
+    finished = true;
+  })();
 })();
 </script></body>"""
 
@@ -155,11 +167,11 @@ def run_probe(proxy_port: int, lang: str = "en-US", timeout: float = 15.0) -> di
     if exe is None:
         raise FileNotFoundError("Chrome/Edge not found")
     last_err: Exception | None = None
-    for _attempt in range(2):
+    for _attempt in range(3):
         try:
             with tempfile.TemporaryDirectory(prefix="claude-guard-chrome-") as prof:
                 res = subprocess.run(
-                    _browser_args(exe, prof, proxy_port, lang, WEBRTC_PROBE_URL, virtual_time_ms=1200),
+                    _browser_args(exe, prof, proxy_port, lang, WEBRTC_PROBE_URL, virtual_time_ms=2500),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
@@ -188,15 +200,21 @@ def fetch_url(url: str, proxy_port: int, lang: str = "en-US", timeout: float = 1
     exe = find_browser_exe()
     if exe is None:
         raise FileNotFoundError("Chrome/Edge not found")
-    with tempfile.TemporaryDirectory(prefix="claude-guard-chrome-") as prof:
-        res = subprocess.run(
-            _browser_args(exe, prof, proxy_port, lang, url),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        if res.returncode != 0 or not res.stdout:
-            raise RuntimeError(f"headless browser fetch failed (rc={res.returncode})")
-        return res.stdout.decode("utf-8", "ignore")
+    last_err: Exception | None = None
+    for _attempt in range(2):
+        try:
+            with tempfile.TemporaryDirectory(prefix="claude-guard-chrome-") as prof:
+                res = subprocess.run(
+                    _browser_args(exe, prof, proxy_port, lang, url),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    timeout=timeout,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                if res.returncode != 0 or not res.stdout:
+                    raise RuntimeError(f"headless browser fetch failed (rc={res.returncode})")
+                return res.stdout.decode("utf-8", "ignore")
+        except Exception as exc:
+            last_err = exc
+    raise last_err or RuntimeError("headless browser fetch failed")
