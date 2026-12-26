@@ -91,6 +91,22 @@ echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas
 sudo apt-get update && sudo apt-get install -y claude-guard
 ```
 
+<details>
+<summary>提示：如果 <code>sudo apt-get</code> 卡在 Ubuntu/CUDA 源或没走本地代理，点此展开 2 秒极速安装/升级命令</summary>
+
+`sudo` 默认会清除 `http_proxy`/`https_proxy` 环境变量，且全量 `apt-get update` 会刷新所有系统源。若希望**仅对 `claude-guard` 源走本地代理**（如 `10808` 或 `7897`）并**只刷新单个源 2 秒完成安装/升级**（不影响其他 `apt` 源）：
+
+```bash
+# 仅需执行一次：只为 logic-abraxas.github.io 配置本地代理（按实际端口替换 10808）
+echo 'Acquire::https::Proxy::logic-abraxas.github.io "http://127.0.0.1:10808";' | sudo tee /etc/apt/apt.conf.d/90-claude-guard-proxy
+
+# 仅刷新 claude-guard 单源并安装/升级（自动保留已有 /etc/claude-guard/config.toml）
+sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/claude-guard.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" update \
+  && sudo apt-get install -y -o Dpkg::Options::="--force-confold" claude-guard
+```
+
+</details>
+
 #### 方式 B：直接下载 `.deb` 或从源码一键安装
 
 <details>
@@ -130,7 +146,7 @@ claude-guard check        # 执行完整 13 项实机合规验收（看到“允
 | 升级对象 | WSL2 / Ubuntu 命令 | Windows 10 / 11 命令 |
 |---|---|---|
 | **升级 Claude Code CLI 本体**（安全走代理 + 自动重锁入口） | `claude update` 或 `claude-guard update`（免 `sudo`） | `claude update` 或 `claude-guard update`（普通终端即可） |
-| **升级 Claude Guard 守卫系统**（保留已有 `config.toml`） | APT 安装：`sudo apt-get update && sudo apt-get upgrade claude-guard`<br>源码安装：`git pull && sudo ./install.sh` | 管理员 PowerShell 重跑：<br>`irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 \| iex` |
+| **升级 Claude Guard 守卫系统**（保留已有 `config.toml`） | APT 常规：`sudo apt-get update && sudo apt-get upgrade -y claude-guard`<br>APT 单源极速（2 秒）：见上方折叠提示<br>源码安装：`git pull && sudo ./install.sh` | 管理员 PowerShell 重跑：<br>`irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 \| iex` |
 
 ---
 

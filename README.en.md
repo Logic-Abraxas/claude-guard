@@ -56,6 +56,22 @@ echo "deb [signed-by=/usr/share/keyrings/claude-guard.gpg] https://logic-abraxas
 sudo apt-get update && sudo apt-get install -y claude-guard
 ```
 
+<details>
+<summary>Tip: Fast single-repo APT install/upgrade & scoped local proxy (if <code>sudo apt-get</code> is slow or drops proxy env)</summary>
+
+Because `sudo` resets `http_proxy`/`https_proxy` by default and full `apt-get update` refreshes every Ubuntu/CUDA/PPA repo, you can scope a local proxy to `logic-abraxas.github.io` once and refresh only `claude-guard.list` in ~2 seconds:
+
+```bash
+# One-time scoped proxy for claude-guard APT repo only (replace 10808 with your local proxy port if different)
+echo 'Acquire::https::Proxy::logic-abraxas.github.io "http://127.0.0.1:10808";' | sudo tee /etc/apt/apt.conf.d/90-claude-guard-proxy
+
+# Refresh only claude-guard.list and install/upgrade (preserves existing /etc/claude-guard/config.toml)
+sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/claude-guard.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" update \
+  && sudo apt-get install -y -o Dpkg::Options::="--force-confold" claude-guard
+```
+
+</details>
+
 #### Option B: Direct `.deb` or Source Install
 
 ```bash
@@ -83,7 +99,7 @@ claude-guard check
 | Target | WSL2 / Ubuntu | Windows 10 / 11 |
 |---|---|---|
 | **Upgrade Claude Code CLI** (via guard proxy + auto-relock) | `claude update` or `claude-guard update` | `claude update` or `claude-guard update` |
-| **Upgrade Claude Guard itself** (keeps `config.toml`) | APT: `sudo apt-get update && sudo apt-get upgrade claude-guard`<br>Source: `git pull && sudo ./install.sh` | Re-run in Admin PowerShell:<br>`irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 \| iex` |
+| **Upgrade Claude Guard itself** (keeps `config.toml`) | APT: `sudo apt-get update && sudo apt-get upgrade -y claude-guard` (or fast single-repo tip above)<br>Source: `git pull && sudo ./install.sh` | Re-run in Admin PowerShell:<br>`irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 \| iex` |
 
 ---
 
