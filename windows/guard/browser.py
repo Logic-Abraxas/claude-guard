@@ -7,14 +7,21 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import procutil
+
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+# Keep total browser wall-clock budget strictly below outer gate.py MEASURE_TIMEOUT_SEC (35s).
+DEFAULT_BROWSER_TOTAL_BUDGET_SEC = 25.0
+MIN_RETRY_REMAINING_SEC = 3.0
 
 WEBRTC_JS = """<body><script>
 (() => {
@@ -177,59 +184,147 @@ def _browser_args(browser_exe: Path, user_data_dir: str, proxy_port: int, lang: 
     return args
 
 
-def run_probe(proxy_port: int, lang: str = "en-US", timeout: float = 15.0) -> dict[str, Any]:
+def _cleanup_temp_dir(path: str) -> None:
+    for _ in range(3):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.05)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _run_browser_cmd(args: list[str], timeout: float) -> tuple[int, bytes]:
+    """Run headless browser bound to a Windows Job Object and terminate the full process tree on timeout/exit."""
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    job = procutil.create_kill_on_close_job()
+    proc = subprocess.Popen(args, **popen_kwargs)
+    attached = procutil.assign_handle_to_job(job, getattr(proc, "_handle", None))
+    if not attached:
+        procutil.assign_pid_to_job(job, proc.pid)
+
+    try:
+        stdout, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, stdout or b""
+    except subprocess.TimeoutExpired:
+        procutil.kill_process_tree(proc.pid, job=job, force_taskkill=True)
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        raise
+    except Exception:
+        if proc.poll() is None:
+            procutil.kill_process_tree(proc.pid, job=job, force_taskkill=True)
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        raise
+    finally:
+        # Reap any lingering Chromium helper children (renderer/network/crashpad) so temp dir unlocks cleanly.
+        if job:
+            procutil.terminate_job(job, 1)
+            procutil.close_handle(job)
+        if proc.poll() is None:
+            procutil.kill_process_tree(proc.pid, force_taskkill=True)
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+
+
+def run_probe(
+    proxy_port: int,
+    lang: str = "en-US",
+    timeout: float = 15.0,
+    total_budget: float = DEFAULT_BROWSER_TOTAL_BUDGET_SEC,
+) -> dict[str, Any]:
     exe = find_browser_exe()
     if exe is None:
         raise FileNotFoundError("Chrome/Edge not found")
+    deadline = time.monotonic() + total_budget
     last_err: Exception | None = None
-    for _attempt in range(3):
+    for attempt in range(3):
+        remaining = deadline - time.monotonic()
+        if attempt > 0 and remaining < MIN_RETRY_REMAINING_SEC:
+            break
+        attempt_timeout = min(timeout, max(1.0, remaining))
+        prof = tempfile.mkdtemp(prefix="claude-guard-chrome-")
         try:
-            with tempfile.TemporaryDirectory(prefix="claude-guard-chrome-") as prof:
-                res = subprocess.run(
-                    _browser_args(exe, prof, proxy_port, lang, WEBRTC_PROBE_URL, virtual_time_ms=2500),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    timeout=timeout,
-                    creationflags=_CREATE_NO_WINDOW,
-                )
-                if res.returncode != 0 or not res.stdout:
-                    raise RuntimeError(f"headless browser failed (rc={res.returncode})")
-                match = re.search(rb"<body>(\{.*\})</body>", res.stdout, re.S)
-                if not match:
-                    raise ValueError("browser probe readback failed")
-                payload = json.loads(match.group(1).decode("utf-8", "ignore"))
-                return {
-                    "browser": exe.name,
-                    "locale": payload.get("locale"),
-                    "languages": payload.get("languages"),
-                    "geo_perm": payload.get("geo_perm"),
-                    "webrtc": analyze_webrtc(payload.get("webrtc")),
-                }
+            rc, stdout = _run_browser_cmd(
+                _browser_args(exe, prof, proxy_port, lang, WEBRTC_PROBE_URL, virtual_time_ms=2500),
+                timeout=attempt_timeout,
+            )
+            if rc != 0 or not stdout:
+                raise RuntimeError(f"headless browser failed (rc={rc})")
+            match = re.search(rb"<body>(\{.*\})</body>", stdout, re.S)
+            if not match:
+                raise ValueError("browser probe readback failed")
+            payload = json.loads(match.group(1).decode("utf-8", "ignore"))
+            return {
+                "browser": exe.name,
+                "locale": payload.get("locale"),
+                "languages": payload.get("languages"),
+                "geo_perm": payload.get("geo_perm"),
+                "webrtc": analyze_webrtc(payload.get("webrtc")),
+            }
+        except subprocess.TimeoutExpired:
+            # Timeout already killed the full browser process tree; abort retries immediately
+            # so cumulative duration stays well below outer gate.py's 35s timeout.
+            raise
         except Exception as exc:
             last_err = exc
+        finally:
+            _cleanup_temp_dir(prof)
     raise last_err or ValueError("browser probe failed")
 
 
-def fetch_url(url: str, proxy_port: int, lang: str = "en-US", timeout: float = 15.0) -> str:
+def fetch_url(
+    url: str,
+    proxy_port: int,
+    lang: str = "en-US",
+    timeout: float = 15.0,
+    total_budget: float = DEFAULT_BROWSER_TOTAL_BUDGET_SEC,
+) -> str:
     exe = find_browser_exe()
     if exe is None:
         raise FileNotFoundError("Chrome/Edge not found")
+    deadline = time.monotonic() + total_budget
     last_err: Exception | None = None
-    for _attempt in range(2):
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if attempt > 0 and remaining < MIN_RETRY_REMAINING_SEC:
+            break
+        attempt_timeout = min(timeout, max(1.0, remaining))
+        prof = tempfile.mkdtemp(prefix="claude-guard-chrome-")
         try:
-            with tempfile.TemporaryDirectory(prefix="claude-guard-chrome-") as prof:
-                res = subprocess.run(
-                    _browser_args(exe, prof, proxy_port, lang, url),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    timeout=timeout,
-                    creationflags=_CREATE_NO_WINDOW,
-                )
-                if res.returncode != 0 or not res.stdout:
-                    raise RuntimeError(f"headless browser fetch failed (rc={res.returncode})")
-                return res.stdout.decode("utf-8", "ignore")
+            rc, stdout = _run_browser_cmd(
+                _browser_args(exe, prof, proxy_port, lang, url),
+                timeout=attempt_timeout,
+            )
+            if rc != 0 or not stdout:
+                raise RuntimeError(f"headless browser fetch failed (rc={rc})")
+            return stdout.decode("utf-8", "ignore")
+        except subprocess.TimeoutExpired:
+            raise
         except Exception as exc:
             last_err = exc
+        finally:
+            _cleanup_temp_dir(prof)
     raise last_err or RuntimeError("headless browser fetch failed")

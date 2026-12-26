@@ -6,10 +6,12 @@ import asyncio
 import json
 import os
 import secrets
+import subprocess
 import sys
 import time
 from typing import Any
 
+from . import procutil
 from .config import load_config
 
 NAMES = (
@@ -32,6 +34,8 @@ IDLE_REFRESH_SEC = 300
 FULL_TTL_SEC = 600
 FAIL_RETRY_SEC = 15
 FAIL_RETRY_MAX_SEC = 300
+MEASURE_TIMEOUT_SEC = 35
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def gate_port() -> int:
@@ -141,6 +145,10 @@ def format_report(items: list[str], meta: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _measure_script_path() -> str:
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_measure.py")
+
+
 class Monitor:
     def __init__(self, measure_fn=None, shutdown_token: str = "", shutdown_cb=None):
         self._measure_fn = measure_fn
@@ -162,7 +170,7 @@ class Monitor:
     async def _run_measure(self, fast: bool) -> tuple[list[str], dict[str, Any]]:
         if self._measure_fn is not None:
             try:
-                payload = await asyncio.wait_for(self._measure_fn(fast=fast), 35)
+                payload = await asyncio.wait_for(self._measure_fn(fast=fast), MEASURE_TIMEOUT_SEC)
                 values = payload.get("items")
                 meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
                 if isinstance(values, list) and len(values) == len(NAMES) and all(isinstance(x, str) for x in values):
@@ -171,20 +179,27 @@ class Monitor:
                 return empty("未取得完整检测报告"), {}
             return empty("未取得完整检测报告"), {}
 
-        measure_script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_measure.py")
+        measure_script = _measure_script_path()
         args = [sys.executable, "-I", measure_script]
         if fast:
             args.append("--fast")
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
-        p = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=env,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.DEVNULL,
+            "env": env,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+        else:
+            popen_kwargs["start_new_session"] = True
+
+        job = procutil.create_kill_on_close_job()
+        p = await asyncio.create_subprocess_exec(*args, **popen_kwargs)
+        procutil.assign_pid_to_job(job, p.pid)
         try:
-            output, _ = await asyncio.wait_for(p.communicate(), 35)
+            output, _ = await asyncio.wait_for(p.communicate(), MEASURE_TIMEOUT_SEC)
             payload = json.loads(output.decode("utf-8", "ignore"))
             values = payload.get("items")
             meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
@@ -193,6 +208,7 @@ class Monitor:
             return values, meta
         except Exception:
             if p.returncode is None:
+                procutil.kill_process_tree(p.pid, job=job, force_taskkill=True)
                 try:
                     p.kill()
                 except OSError:
@@ -202,6 +218,10 @@ class Monitor:
                 except (asyncio.TimeoutError, OSError):
                     pass
             return empty("未取得完整检测报告"), {}
+        finally:
+            if job:
+                procutil.terminate_job(job, 1)
+                procutil.close_handle(job)
 
     async def check(self, fast: bool = False) -> list[str]:
         async with self.lock:

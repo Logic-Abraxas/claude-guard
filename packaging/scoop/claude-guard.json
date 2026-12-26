@@ -1,9 +1,9 @@
 {
-    "version": "1.1.1",
+    "version": "1.1.2",
     "description": "Fail-closed network guard, WFP firewall lock, and 13-point compliance gate for Claude Code CLI on Windows",
     "homepage": "https://github.com/Logic-Abraxas/claude-guard",
     "license": "MIT",
-    "url": "https://github.com/Logic-Abraxas/claude-guard/releases/download/v1.1.1/claude-guard-windows-v1.1.1.zip",
+    "url": "https://github.com/Logic-Abraxas/claude-guard/releases/download/v1.1.2/claude-guard-windows-v1.1.2.zip",
     "hash": "REPLACE_ON_RELEASE",
     "notes": [
         "Claude Windows Guard requires Windows Defender Firewall (WFP) rules and hardened ProgramData ACLs.",

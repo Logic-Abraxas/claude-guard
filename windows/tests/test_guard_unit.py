@@ -387,6 +387,162 @@ class TestBrowserAndGate(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_monitor_status_backoff_vs_realtime_submit(self):
+        import time
+
+        calls = 0
+
+        async def fail_measure(fast: bool = False):
+            nonlocal calls
+            calls += 1
+            return {"items": gate.empty("proxy down"), "meta": {}}
+
+        class _Sink:
+            def __init__(self):
+                self.buf = b""
+            def write(self, data: bytes):
+                self.buf += data
+            async def drain(self):
+                pass
+            def close(self):
+                pass
+
+        async def run():
+            mon = gate.Monitor(measure_fn=fail_measure)
+            for _ in range(3):
+                await mon.check(fast=False)
+            self.assertEqual(mon.fail_retry_interval(), 60)
+
+            # Background status refresh inside backoff window must NOT spawn new check
+            calls_before = calls
+            mon.checked = time.monotonic() - 20.0
+            r_status = asyncio.StreamReader()
+            r_status.feed_data(b"client-status\n")
+            r_status.feed_eof()
+            await mon.handle(r_status, _Sink())
+            self.assertEqual(calls, calls_before)
+            self.assertIsNone(mon.refresh)
+
+            # Explicit submit MUST still execute immediately in real time
+            r_submit = asyncio.StreamReader()
+            r_submit.feed_data(b"client-submit\n")
+            r_submit.feed_eof()
+            await mon.handle(r_submit, _Sink())
+            self.assertEqual(calls, calls_before + 1)
+
+        asyncio.run(run())
+
+    def test_browser_timeout_aborts_retries_immediately_and_cleans_temp_dir(self):
+        import subprocess
+        from unittest import mock
+
+        created_dirs: list[str] = []
+        orig_mkdtemp = browser.tempfile.mkdtemp
+
+        def track_mkdtemp(*args, **kwargs):
+            d = orig_mkdtemp(*args, **kwargs)
+            created_dirs.append(d)
+            return d
+
+        with mock.patch.object(browser, "find_browser_exe", return_value=Path("chrome.exe")), \
+             mock.patch.object(browser.tempfile, "mkdtemp", side_effect=track_mkdtemp), \
+             mock.patch.object(browser, "_run_browser_cmd", side_effect=subprocess.TimeoutExpired(["chrome"], 15)) as m_run:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                browser.run_probe(18960, timeout=15.0)
+            self.assertEqual(m_run.call_count, 1)
+
+            m_run.reset_mock()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                browser.fetch_url("https://www.cloudflare.com/cdn-cgi/trace", 18960, timeout=15.0)
+            self.assertEqual(m_run.call_count, 1)
+
+        self.assertEqual(len(created_dirs), 2)
+        for d in created_dirs:
+            self.assertFalse(Path(d).exists(), msg=f"Temp profile directory leaked: {d}")
+
+    def test_browser_transient_error_retries_within_total_budget(self):
+        from unittest import mock
+
+        valid_html = b'<html><body>{"locale":["America/New_York","en-US"],"languages":["en-US"],"geo_perm":"denied","webrtc":{"done":true,"state":"complete","error":"","candidates":[]}}</body></html>'
+        with mock.patch.object(browser, "find_browser_exe", return_value=Path("chrome.exe")), \
+             mock.patch.object(browser, "_run_browser_cmd", side_effect=[(0, b"<html><body></body></html>"), (0, valid_html)]) as m_run:
+            res = browser.run_probe(18960, timeout=10.0, total_budget=25.0)
+        self.assertEqual(m_run.call_count, 2)
+        self.assertEqual(res["geo_perm"], "denied")
+
+        with mock.patch.object(browser, "find_browser_exe", return_value=Path("chrome.exe")), \
+             mock.patch.object(browser, "_run_browser_cmd", return_value=(1, b"")) as m_budget:
+            with self.assertRaises(RuntimeError):
+                browser.run_probe(18960, timeout=5.0, total_budget=1.0)
+        self.assertEqual(m_budget.call_count, 1)
+
+    def test_browser_and_gate_kill_grandchild_process_tree_on_timeout(self):
+        import ctypes
+        import os
+        import subprocess
+        import tempfile
+        import time
+        from unittest import mock
+
+        def _pid_alive(pid: int) -> bool:
+            if sys.platform == "win32":
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                h = kernel32.OpenProcess(0x0400, False, int(pid))
+                if not h:
+                    return False
+                try:
+                    code = ctypes.c_ulong(0)
+                    ok = kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                    return bool(ok and code.value == 259)
+                finally:
+                    kernel32.CloseHandle(h)
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                return False
+
+        # 1) browser._run_browser_cmd kills full process tree (parent + grandchild)
+        with tempfile.TemporaryDirectory() as td:
+            pid_file = Path(td) / "browser_gc.pid"
+            script = (
+                "import subprocess, sys, time\n"
+                "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(gc.pid))\n"
+                "time.sleep(30)\n"
+            )
+            with self.assertRaises(subprocess.TimeoutExpired):
+                browser._run_browser_cmd([sys.executable, "-c", script], timeout=1.2)
+            gc_pid = int(pid_file.read_text(encoding="utf-8").strip()) if pid_file.is_file() else 0
+            self.assertGreater(gc_pid, 0)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and _pid_alive(gc_pid):
+                time.sleep(0.05)
+            self.assertFalse(_pid_alive(gc_pid), msg=f"Browser orphan grandchild PID {gc_pid} survived!")
+
+        # 2) gate.Monitor._run_measure subprocess branch kills full process tree
+        with tempfile.TemporaryDirectory() as td:
+            pid_file = Path(td) / "gate_gc.pid"
+            fake_measure = Path(td) / "hang_measure.py"
+            fake_measure.write_text(
+                "import subprocess, sys, time\n"
+                "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+                f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(gc.pid))\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            mon = gate.Monitor()
+            with mock.patch.object(gate, "_measure_script_path", return_value=str(fake_measure)), \
+                 mock.patch.object(gate, "MEASURE_TIMEOUT_SEC", 1.2):
+                items, _meta = asyncio.run(mon._run_measure(fast=False))
+            self.assertEqual(items, gate.empty("未取得完整检测报告"))
+            gc_pid = int(pid_file.read_text(encoding="utf-8").strip()) if pid_file.is_file() else 0
+            self.assertGreater(gc_pid, 0)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and _pid_alive(gc_pid):
+                time.sleep(0.05)
+            self.assertFalse(_pid_alive(gc_pid), msg=f"Gate orphan grandchild PID {gc_pid} survived!")
+
 
 if __name__ == "__main__":
     unittest.main()

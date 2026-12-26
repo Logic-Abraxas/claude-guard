@@ -3,6 +3,14 @@
 All notable changes to **Claude Guard** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-26
+
+### Fixed
+- **Windows Orphan Headless Browser & Process-Tree Hardening** (zero security downgrade; fail-closed blocking unchanged):
+  - Added `windows/guard/procutil.py` providing Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`) and `taskkill /PID <pid> /T /F` (POSIX `killpg` fallback) full process-tree cleanup across `windows/guard/browser.py` and `windows/guard/gate.py`, eliminating orphan Chrome/Edge helper processes (`renderer` / `network` / `crashpad`) and leaked `%TEMP%\claude-guard-chrome-*` profile directories.
+  - Bounded `windows/guard/browser.py` (`run_probe()` and `fetch_url()`) to a strict `25s` total wall-clock budget (below outer `gate.py`'s `35s` timeout) and aborted retries immediately on `subprocess.TimeoutExpired` after killing the full process tree; transient non-timeout failures still retry within remaining budget.
+  - Expanded cross-platform offline unit tests to verify process-tree termination of parent + grandchild processes, timeout retry circuit-breaking, temp directory cleanup, and `status` backoff vs real-time `submit`.
+
 ## [1.1.1] - 2026-12-26
 
 ### Fixed
