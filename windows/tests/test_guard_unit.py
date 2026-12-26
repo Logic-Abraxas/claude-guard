@@ -554,6 +554,71 @@ class TestBrowserAndGate(unittest.TestCase):
                 time.sleep(0.05)
             self.assertFalse(_pid_alive(gc_pid), msg=f"Gate orphan grandchild PID {gc_pid} survived!")
 
+    def test_windows_ip_geo_failover_and_transient_self_heal(self):
+        import json
+        import time
+        from unittest import mock
+
+        ip = "8.8.4.4"
+        ipwho_reply = json.dumps({
+            "ip": ip, "success": True, "country": "United States", "country_code": "US",
+            "region": "Virginia", "city": "Ashburn", "timezone": {"id": "America/New_York"},
+            "connection": {"isp": "Verizon"},
+        }).encode("utf-8")
+
+        panel._ip_geo_cache.clear()
+        hosts_tried = []
+
+        def fake_tunnel(_dst, host, _path, timeout=8.0):
+            hosts_tried.append(host)
+            if host == "ipinfo.io":
+                raise TimeoutError("ipinfo down")
+            return ipwho_reply
+
+        with mock.patch.object(panel, "destination", return_value="1.2.3.4"), \
+             mock.patch.object(panel, "tunnel", side_effect=fake_tunnel):
+            info = panel.ip_geo(ip)
+        self.assertEqual(hosts_tried, ["ipinfo.io", "ipwho.is"])
+        self.assertEqual(info["cc"], "US")
+
+        # Stale cache reuse ONLY for same verified IP
+        panel._ip_geo_cache[ip] = (time.monotonic() - 25000.0, info)
+        with mock.patch.object(panel, "destination", return_value="1.2.3.4"), \
+             mock.patch.object(panel, "tunnel", side_effect=TimeoutError("all down")):
+            self.assertEqual(panel.ip_geo(ip), info)
+            with self.assertRaises(TimeoutError):
+                panel.ip_geo("9.9.9.9")
+
+        # Transient probe self-heal vs immediate hard block
+        async def run():
+            ok_items = [""] * len(gate.NAMES)
+            ok_meta = {"trace": [ip, "US"], "expected_country": "US"}
+            transient_fail = list(ok_items)
+            transient_fail[11] = "DNS 出口未证实"
+            calls = []
+
+            async def fake_measure(fast=False):
+                calls.append(fast)
+                if len(calls) == 1:
+                    return {"items": ok_items, "meta": ok_meta}
+                if len(calls) == 2:
+                    return {"items": transient_fail, "meta": {"trace": [ip, "US"], "expected_country": "US", "dns_geo": {}}}
+                return {"items": ok_items, "meta": ok_meta}
+
+            mon = gate.Monitor(measure_fn=fake_measure)
+            with mock.patch.object(gate, "TRANSIENT_RETRY_DELAY_SEC", 0.0):
+                await mon.check(fast=False)
+                res = await mon.check(fast=True)
+            self.assertEqual(res, ok_items)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(mon.fail_streak, 0)
+
+            hard_fail = list(ok_items)
+            hard_fail[0] = "防火墙未生效"
+            self.assertFalse(gate.is_transient_probe_failure(hard_fail, ok_meta))
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

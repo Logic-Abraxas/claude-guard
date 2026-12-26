@@ -1,14 +1,19 @@
-import fcntl, ipaddress,json,os,tempfile
+import fcntl, ipaddress, json, os, tempfile, time
 from pathlib import Path
 import config
 import panel
-from routing import destination,tunnel,v2rayn_state
+from routing import destination, tunnel, v2rayn_state
+
+_last_auto_sync = 0.0
+
 def snapshot():
+    global _last_auto_sync
     cfg = config.load_config()
+    expected_cc = str(cfg["region"].get("expected_country") or "US").strip().upper()
     data={
         "system": panel.system_default(),
         "v2rayn": v2rayn_state(refresh=False),
-        "expected_country": cfg["region"]["expected_country"],
+        "expected_country": expected_cc,
         "max_clock_skew_sec": int(cfg["region"]["max_clock_skew_sec"]),
         "font_isolation": bool(cfg["sandbox"]["font_isolation"]),
     }
@@ -19,7 +24,20 @@ def snapshot():
             ip=str(ipaddress.IPv4Address(trace["ip"]))
             data["trace"]=[ip,trace["loc"]]
             data["exit_geo"]=panel.ip_geo(ip)
-            data["target"]=panel.locate(ip,trace["loc"])
+            target=panel.locate(ip,trace["loc"])
+            data["target"]=target
+            # Safe mid-session timezone self-healing: if still inside expected_country
+            # and auto_sync_region is enabled, align Ubuntu host TZ via whitelisted helper.
+            if (
+                cfg["region"].get("auto_sync_region", True)
+                and trace["loc"] == expected_cc
+                and not panel.same(data["system"], target)
+                and (time.monotonic() - _last_auto_sync) >= 60.0
+            ):
+                _last_auto_sync = time.monotonic()
+                ok_sys, refreshed = panel.sync_system_region(target, interactive=False)
+                if ok_sys:
+                    data["system"] = refreshed
             break
         except Exception: continue
     return data

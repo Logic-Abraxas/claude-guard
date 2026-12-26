@@ -16,6 +16,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "windows"))
+sys.path.insert(0, str(REPO_ROOT / "guard/project"))
 
 from guard import gate as win_gate
 
@@ -32,6 +33,7 @@ linux_config = _load_module("linux_config", REPO_ROOT / "guard/project/config.py
 linux_gate = _load_module("linux_gate", REPO_ROOT / "guard/project/gate.py")
 linux_browser = _load_module("linux_browser", REPO_ROOT / "guard/project/browser.py")
 linux_routing = _load_module("linux_routing", REPO_ROOT / "guard/project/routing.py")
+linux_panel = _load_module("linux_panel", REPO_ROOT / "guard/project/panel.py")
 linux_bridge = _load_module("linux_bridge", REPO_ROOT / "guard/project/bridge.py")
 linux_peer = _load_module("linux_peer", REPO_ROOT / "guard/project/peer.py")
 linux_resolver = _load_module("linux_resolver", REPO_ROOT / "guard/resolver.py")
@@ -524,6 +526,141 @@ class TestDeadlockHardeningAndBackoff(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 linux_routing.local_networks()
         fake_proc.kill.assert_called_once()
+
+    def test_panel_ip_geo_multi_provider_fallback_and_stale_reuse(self):
+        import time as _time
+
+        ip = "8.8.8.8"
+        ipinfo_reply = json.dumps({
+            "ip": ip, "city": "New York", "region": "New York", "country": "US",
+            "org": "AS701 Verizon", "timezone": "America/New_York",
+        }).encode("utf-8")
+        ipwho_reply = json.dumps({
+            "ip": ip, "success": True, "country": "United States", "country_code": "US",
+            "region": "Virginia", "city": "Ashburn", "timezone": {"id": "America/New_York"},
+            "connection": {"isp": "Verizon"},
+        }).encode("utf-8")
+
+        # 1) ipinfo.io fails -> automatically falls back to ipwho.is
+        linux_panel._ip_geo_cache.clear()
+        calls = []
+
+        def fake_tunnel(_dst, host, _path, timeout=8):
+            calls.append(host)
+            if host == "ipinfo.io":
+                raise TimeoutError("ipinfo timeout")
+            return ipwho_reply
+
+        with mock.patch.object(linux_panel, "destination", return_value="1.2.3.4"), \
+             mock.patch.object(linux_panel, "tunnel", side_effect=fake_tunnel):
+            info = linux_panel.ip_geo(ip)
+        self.assertEqual(calls, ["ipinfo.io", "ipwho.is"])
+        self.assertEqual(info["cc"], "US")
+        self.assertEqual(info["tz"], "America/New_York")
+
+        # 2) Stale cache (>6h, <24h) is reused for the EXACT same IP when all providers time out
+        linux_panel._ip_geo_cache[ip] = (_time.monotonic() - 25000.0, info)
+        with mock.patch.object(linux_panel, "destination", return_value="1.2.3.4"), \
+             mock.patch.object(linux_panel, "tunnel", side_effect=TimeoutError("all down")):
+            reused = linux_panel.ip_geo(ip)
+            self.assertEqual(reused, info)
+            # Unseen IP still strictly fails closed!
+            with self.assertRaises(TimeoutError):
+                linux_panel.ip_geo("9.9.9.9")
+
+        # 3) ipinfo.io primary path parses cleanly
+        linux_panel._ip_geo_cache.clear()
+        with mock.patch.object(linux_panel, "destination", return_value="1.2.3.4"), \
+             mock.patch.object(linux_panel, "tunnel", return_value=ipinfo_reply):
+            info2 = linux_panel.ip_geo(ip)
+        self.assertEqual(info2["cc"], "US")
+        self.assertEqual(info2["isp"], "AS701 Verizon")
+
+    def test_routing_tunnel_only_invalidates_proxy_on_local_connect_failure(self):
+        # Upstream TLS timeout after proxy connect succeeded must NOT invalidate local proxy cache
+        fake_conn = mock.MagicMock()
+        with mock.patch.object(linux_routing, "active_proxy", return_value=("127.0.0.1", 10808)), \
+             mock.patch.object(linux_routing.http.client, "HTTPConnection", return_value=fake_conn), \
+             mock.patch.object(linux_routing._SSL_CTX, "wrap_socket", side_effect=TimeoutError("upstream tls slow")), \
+             mock.patch.object(linux_routing, "invalidate_proxy") as m_inv:
+            with self.assertRaises(TimeoutError):
+                linux_routing.tunnel("1.2.3.4", "ipwho.is", "/1.2.3.4")
+        m_inv.assert_not_called()
+
+        # Local proxy connection refused MUST invalidate proxy cache
+        fake_conn2 = mock.MagicMock()
+        fake_conn2.connect.side_effect = ConnectionRefusedError("proxy down")
+        with mock.patch.object(linux_routing, "active_proxy", return_value=("127.0.0.1", 10808)), \
+             mock.patch.object(linux_routing.http.client, "HTTPConnection", return_value=fake_conn2), \
+             mock.patch.object(linux_routing, "invalidate_proxy") as m_inv2:
+            with self.assertRaises(ConnectionRefusedError):
+                linux_routing.tunnel("1.2.3.4", "ipwho.is", "/1.2.3.4")
+        m_inv2.assert_called_once()
+
+    def test_gate_transient_self_heal_and_immediate_block_on_hard_violation(self):
+        async def run():
+            ok_items = [""] * len(linux_gate.NAMES)
+            ok_meta = {"trace": ["198.51.100.1", "US"], "expected_country": "US"}
+            transient_fail = list(ok_items)
+            transient_fail[11] = "DNS 递归出口或代理出口归属地未证实为 US"  # #12 missing dns_geo
+            hard_fail_v2 = list(ok_items)
+            hard_fail_v2[12] = "v2rayN 路由非全局"  # #13 hard isolation violation
+            wrong_country_fail = list(ok_items)
+            wrong_country_fail[9] = "出口国家不符"
+
+            # 1) Previously healthy session self-heals a single transient #12 probe miss
+            mon = linux_gate.Monitor(restrict=None)
+            calls = []
+
+            async def seq1(fast):
+                calls.append(fast)
+                if len(calls) == 1:
+                    return ok_items, ok_meta
+                if len(calls) == 2:
+                    return transient_fail, {"trace": ["198.51.100.1", "US"], "expected_country": "US", "dns_geo": {}}
+                return ok_items, ok_meta
+
+            with mock.patch.object(mon, "_run_measure", side_effect=seq1), \
+                 mock.patch.object(linux_gate, "TRANSIENT_RETRY_DELAY_SEC", 0.0):
+                await mon.check(fast=False)
+                res = await mon.check(fast=True)
+            self.assertEqual(res, ok_items)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(mon.fail_streak, 0)
+
+            # 2) Hard violation (#13 v2rayN) blocks IMMEDIATELY with zero retry
+            mon2 = linux_gate.Monitor(restrict=None)
+            calls2 = []
+
+            async def seq2(fast):
+                calls2.append(fast)
+                return (ok_items, ok_meta) if len(calls2) == 1 else (hard_fail_v2, ok_meta)
+
+            with mock.patch.object(mon2, "_run_measure", side_effect=seq2), \
+                 mock.patch.object(linux_gate, "TRANSIENT_RETRY_DELAY_SEC", 0.0):
+                await mon2.check(fast=False)
+                res2 = await mon2.check(fast=True)
+            self.assertTrue(any(res2))
+            self.assertEqual(len(calls2), 2)  # No retry!
+
+            # 3) Confirmed non-US exit country blocks IMMEDIATELY with zero retry
+            self.assertFalse(
+                linux_gate.is_transient_probe_failure(
+                    wrong_country_fail,
+                    {"trace": ["1.2.3.4", "CN"], "expected_country": "US"},
+                )
+            )
+            # 4) Confirmed WebRTC leak blocks IMMEDIATELY with zero retry
+            webrtc_fail = list(ok_items)
+            webrtc_fail[10] = "WebRTC 泄露"
+            self.assertFalse(
+                linux_gate.is_transient_probe_failure(
+                    webrtc_fail,
+                    {"expected_country": "US", "webrtc_srflx": 1},
+                )
+            )
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

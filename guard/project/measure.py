@@ -41,14 +41,14 @@ def denied(host, port, udp=False):
 
 def host_status():
     with socket.create_connection(("127.0.0.1", 6960), 2) as s:
-        s.settimeout(15)
+        s.settimeout(20)
         s.sendall(b"GUARD SNAPSHOT\r\n\r\n")
         return json.loads(s.makefile("rb").readline(16384))
 
 
 def query_ip_geo(ip):
     with socket.create_connection(("127.0.0.1", 6960), 2) as s:
-        s.settimeout(10)
+        s.settimeout(12)
         s.sendall(f"GUARD IPGEO {ip}\r\n\r\n".encode("ascii"))
         return json.loads(s.makefile("rb").readline(16384))
 
@@ -232,7 +232,7 @@ def get(f, default):
 def terminal_trace():
     for _ in range(2):
         try:
-            raw = cmd(["curl", "-qfsSi", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "9", url])
+            raw = cmd(["curl", "-qfsSi", "--proxy", "http://127.0.0.1:6960", "--noproxy", "", "--max-time", "10", url])
             skew = None
             dates = re.findall(r"(?im)^date:\s*([^\r\n]+)$", raw)
             if dates:

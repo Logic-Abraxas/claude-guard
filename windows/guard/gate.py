@@ -35,7 +35,29 @@ FULL_TTL_SEC = 600
 FAIL_RETRY_SEC = 15
 FAIL_RETRY_MAX_SEC = 300
 MEASURE_TIMEOUT_SEC = 35
+TRANSIENT_RETRY_DELAY_SEC = 1.5
+_HARD_ISOLATION_INDICES = (0, 5, 6, 7, 8, 12)
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def is_transient_probe_failure(items: list[str], meta: dict[str, Any]) -> bool:
+    """Return True only when all hard isolation checks passed and no concrete leak/wrong-region was observed."""
+    if not items or not any(items) or len(items) != len(NAMES):
+        return False
+    if any(items[i] for i in _HARD_ISOLATION_INDICES):
+        return False
+    meta = meta if isinstance(meta, dict) else {}
+    expected_cc = str(meta.get("expected_country") or "US").strip().upper()
+    trace = meta.get("trace")
+    if isinstance(trace, (list, tuple)) and len(trace) >= 2 and trace[1] and str(trace[1]).upper() != expected_cc:
+        return False
+    for geo_key in ("exit_geo", "dns_geo"):
+        geo = meta.get(geo_key)
+        if isinstance(geo, dict) and geo.get("cc") and str(geo["cc"]).upper() != expected_cc:
+            return False
+    if (meta.get("webrtc_srflx") or 0) > 0 or (meta.get("webrtc_non_loopback") or 0) > 0:
+        return False
+    return True
 
 
 def gate_port() -> int:
@@ -226,6 +248,7 @@ class Monitor:
     async def check(self, fast: bool = False) -> list[str]:
         async with self.lock:
             now = time.monotonic()
+            was_healthy = self.checked > 0 and not any(self.items)
             use_fast = (
                 fast
                 and self.full_checked > 0
@@ -236,6 +259,9 @@ class Monitor:
             if self.checked == 0:
                 self.items = empty("正在检测")
             values, meta = await self._run_measure(use_fast)
+            if was_healthy and is_transient_probe_failure(values, meta):
+                await asyncio.sleep(TRANSIENT_RETRY_DELAY_SEC)
+                values, meta = await self._run_measure(use_fast)
             if use_fast and not any(values) and meta.get("trace") != self.full_trace:
                 # Exit IP changed mid-session: escalate immediately to full check with browser/WebRTC.
                 use_fast = False
@@ -257,9 +283,17 @@ class Monitor:
                 }
             elif any(values):
                 self.fail_streak += 1
-                self.full_checked = 0.0
-                self.full_trace = None
-                self.full_browser_meta = {}
+                trace_changed = bool(meta.get("trace") and meta.get("trace") != self.full_trace)
+                keep_full_cache = (
+                    use_fast
+                    and self.fail_streak == 1
+                    and not trace_changed
+                    and is_transient_probe_failure(values, meta)
+                )
+                if not keep_full_cache:
+                    self.full_checked = 0.0
+                    self.full_trace = None
+                    self.full_browser_meta = {}
             return self.items
 
     def _client_response(self, mode: str, items: list[str], meta: dict[str, Any]) -> dict[str, Any]:

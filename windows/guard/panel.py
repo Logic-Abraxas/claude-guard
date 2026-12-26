@@ -21,6 +21,8 @@ from .routing import destination, prefetch_dns, proxy_label, tunnel, v2rayn_stat
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _geo_cache: dict[tuple[str, str], tuple[float, tuple[str, str]]] = {}
 _ip_geo_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_IP_GEO_TTL_SEC = 21600.0
+_IP_GEO_STALE_MAX_SEC = 86400.0
 
 _COMMON_LANG = {
     "US": "en", "GB": "en", "CA": "en", "AU": "en", "NZ": "en", "SG": "en",
@@ -29,25 +31,32 @@ _COMMON_LANG = {
 }
 
 
-def ip_geo(ip: str) -> dict[str, Any]:
-    addr = ipaddress.IPv4Address(str(ip))
-    if not addr.is_global:
-        raise ValueError("non-global IP")
-    key = str(addr)
-    old = _ip_geo_cache.get(key)
-    if old and time.monotonic() - old[0] < 600:
-        return old[1]
-
-    service = "ipwho.is"
-    loc = json.loads(tunnel(destination(service), service, "/" + key))
-    cc = str(loc.get("country_code") or "")
-    if not loc.get("success") or loc.get("ip") != key or not re.fullmatch(r"[A-Z]{2}", cc):
-        raise ValueError("unverified geography")
-    tz = str((loc.get("timezone") or {}).get("id") or "")
+def _parse_ipinfo(key: str, loc: dict[str, Any]) -> dict[str, Any]:
+    cc = str(loc.get("country") or "").strip().upper()
+    if loc.get("ip") != key or not re.fullmatch(r"[A-Z]{2}", cc):
+        raise ValueError("unverified ipinfo geography")
+    tz = str(loc.get("timezone") or "").strip()
     if not tz or "/" not in tz:
         raise ValueError("invalid timezone")
+    return {
+        "ip": key,
+        "cc": cc,
+        "country": cc,
+        "region": str(loc.get("region") or ""),
+        "city": str(loc.get("city") or ""),
+        "tz": tz,
+        "isp": str(loc.get("org") or ""),
+    }
 
-    info = {
+
+def _parse_ipwho(key: str, loc: dict[str, Any]) -> dict[str, Any]:
+    cc = str(loc.get("country_code") or "").strip().upper()
+    if not loc.get("success") or loc.get("ip") != key or not re.fullmatch(r"[A-Z]{2}", cc):
+        raise ValueError("unverified ipwho geography")
+    tz = str((loc.get("timezone") or {}).get("id") or "").strip()
+    if not tz or "/" not in tz:
+        raise ValueError("invalid timezone")
+    return {
         "ip": key,
         "cc": cc,
         "country": str(loc.get("country") or ""),
@@ -56,16 +65,43 @@ def ip_geo(ip: str) -> dict[str, Any]:
         "tz": tz,
         "isp": str((loc.get("connection") or {}).get("isp") or ""),
     }
-    if len(_ip_geo_cache) > 128:
-        _ip_geo_cache.clear()
-    _ip_geo_cache[key] = (time.monotonic(), info)
-    return info
+
+
+def ip_geo(ip: str) -> dict[str, Any]:
+    addr = ipaddress.IPv4Address(str(ip))
+    if not addr.is_global:
+        raise ValueError("non-global IP")
+    key = str(addr)
+    now = time.monotonic()
+    old = _ip_geo_cache.get(key)
+    if old and now - old[0] < _IP_GEO_TTL_SEC:
+        return old[1]
+
+    last_err: Exception | None = None
+    providers = (
+        ("ipinfo.io", f"/{key}/json", _parse_ipinfo),
+        ("ipwho.is", f"/{key}", _parse_ipwho),
+    )
+    for service, path, parser in providers:
+        try:
+            loc = json.loads(tunnel(destination(service), service, path, timeout=8.0))
+            info = parser(key, loc)
+            if len(_ip_geo_cache) > 128:
+                _ip_geo_cache.clear()
+            _ip_geo_cache[key] = (time.monotonic(), info)
+            return info
+        except Exception as exc:
+            last_err = exc
+            continue
+    if old and now - old[0] < _IP_GEO_STALE_MAX_SEC:
+        return old[1]
+    raise last_err or ValueError("unverified geography")
 
 
 def locate(ip: str, cc: str) -> tuple[str, str]:
     key = (str(ip), cc)
     old = _geo_cache.get(key)
-    if old and time.monotonic() - old[0] < 600:
+    if old and time.monotonic() - old[0] < _IP_GEO_TTL_SEC:
         return old[1]
     info = ip_geo(ip)
     if cc != info["cc"] or not re.fullmatch(r"[A-Z]{2}", cc):
@@ -93,7 +129,7 @@ def geo(api: str = "https://api.anthropic.com") -> tuple[tuple[str, str] | None,
             ip_dst = destination(host)
             if not prefetched:
                 prefetched = True
-                threading.Thread(target=prefetch_dns, args=(("ipwho.is", "www.cloudflare.com"),), daemon=True).start()
+                threading.Thread(target=prefetch_dns, args=(("ipinfo.io", "ipwho.is", "www.cloudflare.com"),), daemon=True).start()
             trace_body = tunnel(ip_dst, host, "/cdn-cgi/trace").decode("utf-8", "ignore")
             fields = dict(s.split("=", 1) for s in trace_body.splitlines() if "=" in s)
             ip = ipaddress.IPv4Address(fields["ip"])

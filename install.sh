@@ -235,10 +235,11 @@ elif [[ "$PEER_CLI_MODE" == "disable" ]]; then
   python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import config; config.set_config_value("sandbox", "peer_cli", "false", system=True)' "$INSTALL_BASE/project" || true
 fi
 
-# Build pre-warmed Latin-only fontconfig cache for fast, zero-CJK headless Chrome startups
+# Build pre-warmed Latin-only fontconfig cache in-place (never rm -rf the directory itself,
+# otherwise active Claude bwrap sessions lose their /opt/guard/fontcache bind mount).
 if command -v fc-cache >/dev/null 2>&1 && [[ -f "$INSTALL_BASE/project/fonts.conf" ]]; then
-  rm -rf "$INSTALL_BASE/project/fontcache"
   install -d -m 0755 -o root -g root "$INSTALL_BASE/project/fontcache"
+  rm -f "$INSTALL_BASE/project/fontcache/"*.cache-* "$INSTALL_BASE/project/fontcache/CACHEDIR.TAG"
   tmp_fc="$(mktemp)"
   sed "s|/opt/guard/fontcache|$INSTALL_BASE/project/fontcache|g" "$INSTALL_BASE/project/fonts.conf" > "$tmp_fc"
   FONTCONFIG_FILE="$tmp_fc" fc-cache -f >/dev/null 2>&1 || true

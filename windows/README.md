@@ -65,7 +65,7 @@
 irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 ```
 
-脚本完全兼容 **Windows PowerShell 5.1 与 PowerShell 7**，会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`（如需指定版本，可先执行 `$env:CLAUDE_GUARD_VERSION = "1.1.2"` 再运行一键命令）。
+脚本完全兼容 **Windows PowerShell 5.1 与 PowerShell 7**，会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`（如需指定版本，可先执行 `$env:CLAUDE_GUARD_VERSION = "1.1.3"` 再运行一键命令）。
 
 > 也支持直接下载 Release 中的 `claude-guard-windows-v*.zip` 离线解压安装，或使用 Scoop 清单 [`packaging/scoop/claude-guard.json`](../packaging/scoop/claude-guard.json)。
 

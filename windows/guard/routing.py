@@ -482,9 +482,11 @@ def proxy_label(proxy: tuple[str, int] | None = None) -> str:
 def tunnel(ip: str, host: str, path: str, timeout: float = 8.0) -> bytes:
     proxy = active_proxy()
     conn = http.client.HTTPConnection(*proxy, timeout=timeout)
+    proxy_connected = False
     try:
         conn.set_tunnel(ip, 443)
         conn.connect()
+        proxy_connected = True
         conn.sock = _SSL_CTX.wrap_socket(conn.sock, server_hostname=host)
         accept = "application/dns-json" if ("/dns-query?" in path or "/resolve?" in path) else "*/*"
         conn.request("GET", path, headers={"Host": host, "Accept": accept})
@@ -496,7 +498,8 @@ def tunnel(ip: str, host: str, path: str, timeout: float = 8.0) -> bytes:
             raise ValueError("oversize reply")
         return data
     except OSError:
-        invalidate_proxy()
+        if not proxy_connected:
+            invalidate_proxy()
         raise
     finally:
         conn.close()

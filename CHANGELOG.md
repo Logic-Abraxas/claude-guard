@@ -3,6 +3,22 @@
 All notable changes to **Claude Guard** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.3] - 2026-12-26
+
+### Fixed
+- **Multi-Provider IP Geolocation Failover & Long-Lived Same-IP Cache** (WSL2/Linux & Windows):
+  - Upgraded `panel.ip_geo()` on both platforms to query **`ipinfo.io` first with automatic failover to `ipwho.is`** (`timeout=8s`), eliminating false-positive `#4/#5/#10/#12` blocks caused by single-provider `ipwho.is` TLS handshake timeouts.
+  - Extended verified IP geo/locate cache TTL from 10 minutes to **6 hours**, with a **24-hour same-IP stale fallback** ONLY when the exit IP has not changed and all upstream geo APIs transiently fail (new/changed exit IPs still strictly fail-closed).
+- **Prevent Upstream Timeout from Poisoning Local Proxy Cache** (WSL2/Linux & Windows):
+  - Fixed `routing.tunnel()` so `invalidate_proxy()` is only triggered when connecting to the local loopback proxy itself fails, never when a third-party HTTPS endpoint times out during TLS handshake or read.
+- **Zero-Downgrade Transient Self-Healing Retry** (WSL2/Linux & Windows):
+  - Added `is_transient_probe_failure()` + a single 1.5s automatic self-healing re-probe in `Monitor.check()` when a previously healthy session hits a transient external probe timeout with **zero hard isolation violations** (`#1/#6/#7/#8/#9/#13` all passing, no non-target exit country, no WebRTC leak), preventing single proxy hiccups under heavy multi-subagent concurrency from falsely aborting running subagents. Real violations still fail-closed immediately with zero retry.
+  - Added rate-limited passwordless mid-session Ubuntu host timezone self-alignment in `guard/project/hostgate.py` when `region.auto_sync_region = true` and exit remains inside `expected_country`.
+- **Safe Live Upgrades Without Breaking Active WSL2 Sessions**:
+  - Updated `install.sh` and `.deb` `postinst` to rebuild `/usr/local/lib/claude-dns-guard/project/fontcache` **in-place** instead of `rm -rf`-ing the directory, preventing running Claude `bwrap` sessions from losing their `/opt/guard/fontcache` bind mount during upgrades.
+- **Windows PowerShell 5.1 `irm | iex` Bootstrap Compatibility** (included in release):
+  - Wrapped `windows/bootstrap.ps1` in an inner function (`Invoke-ClaudeGuardBootstrap`) so PowerShell 5.1 `irm ... | iex` parses cleanly without top-level `[CmdletBinding()]`/`param()` errors.
+
 ## [1.1.2] - 2026-12-26
 
 ### Fixed

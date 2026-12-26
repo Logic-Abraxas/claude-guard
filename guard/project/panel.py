@@ -27,7 +27,7 @@ def geo(api):
             ip_dst = destination(host.encode())
             if not prefetched:
                 prefetched = True
-                threading.Thread(target=prefetch_dns, args=(("ipwho.is", "www.cloudflare.com"),), daemon=True).start()
+                threading.Thread(target=prefetch_dns, args=(("ipinfo.io", "ipwho.is", "www.cloudflare.com"),), daemon=True).start()
             trace=tunnel(ip_dst,host,"/cdn-cgi/trace").decode()
             fields=dict(s.split("=",1) for s in trace.splitlines() if "=" in s)
             ip=ipaddress.IPv4Address(fields["ip"])
@@ -40,34 +40,69 @@ def geo(api):
 
 _geo_cache={}
 _ip_geo_cache={}
+_IP_GEO_TTL_SEC = 21600
+_IP_GEO_STALE_MAX_SEC = 86400
+
+def _parse_ipinfo(key, loc):
+    cc = str(loc.get("country") or "").strip().upper()
+    if loc.get("ip") != key or not re.fullmatch("[A-Z]{2}", cc):
+        raise ValueError("unverified ipinfo geography")
+    tz = str(loc.get("timezone") or "").strip()
+    ZoneInfo(tz)
+    return {
+        "ip": key,
+        "cc": cc,
+        "country": cc,
+        "region": str(loc.get("region") or ""),
+        "city": str(loc.get("city") or ""),
+        "tz": tz,
+        "isp": str(loc.get("org") or ""),
+    }
+
+def _parse_ipwho(key, loc):
+    cc = str(loc.get("country_code") or "").strip().upper()
+    if not loc.get("success") or loc.get("ip") != key or not re.fullmatch("[A-Z]{2}", cc):
+        raise ValueError("unverified ipwho geography")
+    tz = str((loc.get("timezone") or {}).get("id") or "").strip()
+    ZoneInfo(tz)
+    return {
+        "ip": key,
+        "cc": cc,
+        "country": str(loc.get("country") or ""),
+        "region": str(loc.get("region") or ""),
+        "city": str(loc.get("city") or ""),
+        "tz": tz,
+        "isp": str((loc.get("connection") or {}).get("isp") or ""),
+    }
+
 def ip_geo(ip):
     import time
     addr=ipaddress.IPv4Address(str(ip))
     if not addr.is_global:
         raise ValueError("non-global IP")
     key=str(addr)
+    now=time.monotonic()
     old=_ip_geo_cache.get(key)
-    if old and time.monotonic()-old[0]<600:
+    if old and now-old[0]<_IP_GEO_TTL_SEC:
         return old[1]
-    service="ipwho.is"
-    loc=json.loads(tunnel(destination(service.encode()),service,"/"+key))
-    cc=loc.get("country_code","")
-    if not loc.get("success") or loc.get("ip")!=key or not re.fullmatch("[A-Z]{2}",cc):
-        raise ValueError("unverified geography")
-    tz=(loc.get("timezone") or {}).get("id","")
-    ZoneInfo(tz)
-    info={
-        "ip":key,
-        "cc":cc,
-        "country":str(loc.get("country") or ""),
-        "region":str(loc.get("region") or ""),
-        "city":str(loc.get("city") or ""),
-        "tz":tz,
-        "isp":str((loc.get("connection") or {}).get("isp") or ""),
-    }
-    if len(_ip_geo_cache)>128: _ip_geo_cache.clear()
-    _ip_geo_cache[key]=(time.monotonic(),info)
-    return info
+    last_err=None
+    providers=(
+        ("ipinfo.io", f"/{key}/json", _parse_ipinfo),
+        ("ipwho.is", f"/{key}", _parse_ipwho),
+    )
+    for service, path, parser in providers:
+        try:
+            loc=json.loads(tunnel(destination(service.encode()),service,path,timeout=8))
+            info=parser(key, loc)
+            if len(_ip_geo_cache)>128: _ip_geo_cache.clear()
+            _ip_geo_cache[key]=(time.monotonic(),info)
+            return info
+        except Exception as exc:
+            last_err=exc
+            continue
+    if old and now-old[0]<_IP_GEO_STALE_MAX_SEC:
+        return old[1]
+    raise last_err or ValueError("unverified geography")
 
 _COMMON_LANG = {
     "US": "en", "GB": "en", "CA": "en", "AU": "en", "NZ": "en", "SG": "en",
@@ -79,7 +114,7 @@ def locate(ip,cc):
     import time
     key=(str(ip),cc)
     old=_geo_cache.get(key)
-    if old and time.monotonic()-old[0]<600:
+    if old and time.monotonic()-old[0]<_IP_GEO_TTL_SEC:
         return old[1]
     info=ip_geo(ip)
     if cc!=info["cc"] or not re.fullmatch("[A-Z]{2}",cc):
