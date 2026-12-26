@@ -1,9 +1,6 @@
-﻿<#
-.SYNOPSIS
-    One-line remote bootstrap installer for Claude Guard (Windows 10 / 11).
-.EXAMPLE
-    irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
-#>
+# One-line remote bootstrap installer for Claude Guard (Windows 10 / 11).
+# Usage (Administrator PowerShell):
+#   irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 
 function Invoke-ClaudeGuardBootstrap {
     [CmdletBinding()]
@@ -16,14 +13,14 @@ function Invoke-ClaudeGuardBootstrap {
     $ErrorActionPreference = "Stop"
     $ProgressPreference = "SilentlyContinue"
 
-    # Check Administrator privilege BEFORE downloading (works reliably under `irm ... | iex`
+    # Check Administrator privilege BEFORE downloading (works reliably under irm ... | iex
     # without terminating the caller's PowerShell tab).
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         Write-Host ""
         Write-Host "[ERROR] Claude Windows Guard requires Administrator privileges to configure Windows Defender Firewall (WFP) and ProgramData ACLs." -ForegroundColor Red
-        Write-Host "[提示] 请右键 Windows 开始菜单 -> 选择「终端 (管理员)」或「PowerShell (管理员)」，再重新执行本命令。" -ForegroundColor Yellow
+        Write-Host "[TIP] Right-click Windows Start -> open 'Terminal (Admin)' or 'PowerShell (Administrator)', then re-run this command." -ForegroundColor Yellow
         Write-Host ""
         return
     }

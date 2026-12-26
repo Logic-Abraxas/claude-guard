@@ -287,9 +287,12 @@ class TestBrowserAndGate(unittest.TestCase):
         self.assertIn("security", parsed)
 
     def test_bootstrap_ps1_has_no_top_level_param_for_iex(self):
-        # Windows PowerShell 5.1 Invoke-Expression (irm ... | iex) rejects top-level
-        # [CmdletBinding()] / param(...) statements; ensure bootstrap.ps1 wraps them in a function.
-        text = (WIN_ROOT / "bootstrap.ps1").read_text(encoding="utf-8-sig")
+        # Windows PowerShell 5.1 Invoke-Expression (irm ... | iex) rejects UTF-8 BOMs
+        # and top-level [CmdletBinding()] / param(...) statements.
+        raw = (WIN_ROOT / "bootstrap.ps1").read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), msg="UTF-8 BOM breaks Windows PowerShell 5.1 irm | iex")
+        self.assertTrue(all(b < 128 for b in raw), msg="bootstrap.ps1 must stay pure ASCII to prevent PS 5.1 mojibake")
+        text = raw.decode("ascii")
         for line in text.splitlines():
             self.assertFalse(line.startswith("[CmdletBinding"), msg="Top-level [CmdletBinding()] breaks irm | iex")
             self.assertFalse(line.startswith("param("), msg="Top-level param() breaks irm | iex")
