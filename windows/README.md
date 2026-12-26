@@ -35,7 +35,7 @@
    * 启动时检测到 **Windows 系统时区、Windows 用户区域语言（`LocaleName`）或受控浏览器时区/语言** 与出口 IP 不一致，会给出明确对比提示——**直接按 Enter 即可一键自动同步**（`tzutil /s` 若非管理员自动弹 UAC 授权、`Set-Culture` 免管理员且不删除中文输入法、同步更新受控浏览器区域状态，且后台服务直读注册表即时生效）；
    * 通过无头 Chrome/Edge（`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`、`--enforce-webrtc-ip-permission-check`、`--proxy-server=http://127.0.0.1:18960`）实测 JS 时区、`navigator.language`/`languages`、定位权限 `denied`、WebRTC ICE `srflx=0` & `non_loopback=0` 以及宿主/终端/浏览器三端出口 IP 一致性；
    * 通过 `127.0.0.1:18053` 查询 `o-o.myaddr.l.google.com` / `whoami.ds.akahelp.net` TXT 记录，核验上游递归 DNS 出口与代理出口归属地均匹配目标国家；
-   * 使用 Windows `Job Object`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）托管子进程生命周期。
+   * **防雪崩与零孤儿进程加固（`v1.1.2+`）**：连续检测失败自动执行指数退避（`15s → 30s → 60s → 120s → 240s → 300s`，全通过即时清零，显式 `check`/`submit` 仍实时执行，退避期持续 Fail-Closed 拦截）；`browser.py` 与 `gate.py` 统一通过 Windows `Job Object`（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`）与 `taskkill /PID /T /F` 清理整棵进程树，并限制无头浏览器总时间预算为 `25s`（严格小于外层 `35s`）、遇超时立即熔断不重试，彻底杜绝孤儿 Chrome 与 `%TEMP%\claude-guard-chrome-*` 临时目录残留。
 5. **零额外能力阉割（原生跨会话与多 AI CLI 协同）**
    * Windows Defender Firewall 规则仅精确绑定真实 `claude.exe` 与 `guard-probe.exe`，不做文件系统/PID 隔离；
    * `claude` 原生共用 `%USERPROFILE%\.claude` 与本地进程空间（可直接 `/resume`、`/agents` 查看/协作其他 Windows 会话），并可直接调用本机已安装的 `codex`、`agy`、`git`、`wsl` 等 CLI 工具（无需 WSL 版的 `peer-cli` 桥接）。
@@ -65,7 +65,7 @@
 irm https://raw.githubusercontent.com/Logic-Abraxas/claude-guard/main/windows/bootstrap.ps1 | iex
 ```
 
-脚本会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`。
+脚本完全兼容 **Windows PowerShell 5.1 与 PowerShell 7**，会自动从 [GitHub Releases](https://github.com/Logic-Abraxas/claude-guard/releases) 下载最新 `claude-guard-windows-v*.zip`，核验 `SHA256SUMS.txt` 并调用内置 `install.ps1`（如需指定版本，可先执行 `$env:CLAUDE_GUARD_VERSION = "1.1.2"` 再运行一键命令）。
 
 > 也支持直接下载 Release 中的 `claude-guard-windows-v*.zip` 离线解压安装，或使用 Scoop 清单 [`packaging/scoop/claude-guard.json`](../packaging/scoop/claude-guard.json)。
 

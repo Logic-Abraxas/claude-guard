@@ -98,8 +98,8 @@ sudo apt-get update && sudo apt-get install -y claude-guard
 
 ```bash
 # 直接下载 GitHub Releases 中的 .deb 包安装
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.1_all.deb
-sudo apt-get install -y ./claude-guard_1.1.1_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.2_all.deb
+sudo apt-get install -y ./claude-guard_1.1.2_all.deb
 ```
 
 或从源码仓库安装（支持 `--enable-peer-cli` 开启沙箱内调用宿主 `codex`/`agy`、`--claude-bin <path>`、`--user <name>` 等参数）：
@@ -286,8 +286,9 @@ sudo claude-guard config set --system security.require_official_api true
    * 默认共享统一沙箱家目录（`~/.local/share/claude-project-homes/shared`）、共享 `/tmp` 与 PID 命名空间，确保 `/resume`、`/agents` 和 UDS `Peer address` 跨终端互通（需按目录隔离可设 `sandbox.shared_home = false`）；自动设置进程名为 `claude`（VS Code 标签不再显示 `python3`）。
    * 沙箱内加载 `libseccomp`（仅允许 `AF_UNIX` 与 `AF_INET`，封死 `AF_INET6`/`AF_NETLINK`/`AF_PACKET`/`io_uring`/`ptrace`），`/run/claude-bridge` 采用每次会话随机 192 位 `GUARD AUTH` 密钥防绕过。
    * 开启 `sandbox.peer_cli = true`（或 `--enable-peer-cli`）后，可在不暴露 `~/.codex` / `~/.gemini` 凭据的前提下，由沙箱内 Claude 自由调用宿主 `codex` 与 `agy` CLI（子进程自动落入 `app.slice`）。
-3. **Windows 原生零能力阉割**：
+3. **Windows 原生零能力阉割与防雪崩加固（v1.1.2+）**：
    * WFP 防火墙精准绑定真实 `claude.exe` 与 `guard-probe.exe`，不做文件系统隔离，原生支持多会话互通及直接调用本机 `codex`、`agy`、`git`、`wsl`。
+   * 内置连续失败指数退避（`15s → 30s → 60s → 120s → 240s → 300s`，显式 `check`/`submit` 仍实时执行，退避期持续 Fail-Closed）、Windows `Job Object` + `taskkill /T /F` 进程树强杀以及浏览器 `25s` 总预算与超时立即熔断，彻底杜绝孤儿 Chrome 进程与 `%TEMP%\claude-guard-chrome-*` 临时目录残留。
 
 </details>
 
@@ -310,12 +311,12 @@ sudo claude-guard config set --system security.require_official_api true
 
 ```text
 claude-guard/
-├── VERSION                            # 单一版本号来源（当前 1.1.1）
+├── VERSION                            # 单一版本号来源（当前 1.1.2）
 ├── LICENSE / SECURITY.md / CHANGELOG.md / CONTRIBUTING.md
 ├── README.md / README.en.md           # 中英双语文档
 ├── assets/                            # 梗图与实机运行截图
 ├── .github/workflows/
-│   ├── ci.yml                         # Linux + Windows 双平台 CI（32 项单测、C# 编译、.deb & ZIP 构建）
+│   ├── ci.yml                         # Linux + Windows 双平台 CI（42 项单测、C# 编译、.deb & ZIP 构建）
 │   └── release.yml                    # Tag 自动发布 GitHub Release + SHA256SUMS + GPG 签名 GitHub Pages APT 源
 ├── packaging/
 │   ├── deb/build-deb.sh               # Debian/Ubuntu .deb 打包脚本
@@ -340,8 +341,8 @@ claude-guard/
   * 执行 `sudo systemctl restart claude-doh.service claude-dns-guard.service` 即可。
 * **Q4：`v2rayN` 界面明明开启了 TUN 模式，但第 13 项仍报 `Windows TUN 网卡(singbox_tun)未连接`**
   * 旧版 `v2rayN` 固定 TUN IPv4 为 `172.18.0.1/30`，常与 Windows Hyper-V `Default Switch` 随机网段撞车导致 `sing-box` 静默退出。推荐升级至 **`v2rayN >= 7.24`**，在 **设置 → 参数设置 → TUN 模式设置** 中将 **IPv4 地址** 改为 `10.1.0.1/30`（保持 `EnableLegacyProtect` 开启）；临时解法可在管理员 PowerShell 执行 `net stop hns && net start hns` 后重开 TUN。
-* **Q5：WSL2 `networkingMode=mirrored` 长时间高负载下出现不可杀死的 `D` 状态无头 Chrome 或 Load 飙升**
-  * `v1.1.1+` 已内置失败指数退避（`15s → 30s → 60s → 120s → 240s → 300s`）、`D` 状态 Chrome `>= 3` 熔断及进程组清理（安全拦截策略 100% 不降级）。若宿主机内核仍偶发 `hv_netvsc` `order:8` 内存碎片分配失败，可按需部署 [`system/wsl-mem-guard/`](system/wsl-mem-guard/README.md) 中的可选 sysctl 与定时整理模板。
+* **Q5：长时间断网或高负载下是否会反复拉起 Chrome 或残留孤儿浏览器进程？**
+  * 不会。`v1.1.1` / `v1.1.2` 已在双端内置连续失败指数退避（`15s → 30s → 60s → 120s → 240s → 300s`，显式 `check`/`submit` 保持实时，安全拦截 100% 不降级）：WSL2 侧具备 `D` 状态 Chrome `>= 3` 熔断与进程组清理（如宿主机仍偶发 `hv_netvsc` `order:8` 内存碎片分配失败，可按需部署 [`system/wsl-mem-guard/`](system/wsl-mem-guard/README.md)）；Windows 侧具备 `Job Object` + `taskkill /T /F` 全进程树强杀、浏览器 `25s` 总预算与超时立即熔断，杜绝孤儿 Chrome 与临时目录残留。
 
 ---
 
