@@ -286,6 +286,14 @@ class TestBrowserAndGate(unittest.TestCase):
         self.assertIn("proxy", parsed)
         self.assertIn("security", parsed)
 
+    def test_bootstrap_ps1_has_no_top_level_param_for_iex(self):
+        # Windows PowerShell 5.1 Invoke-Expression (irm ... | iex) rejects top-level
+        # [CmdletBinding()] / param(...) statements; ensure bootstrap.ps1 wraps them in a function.
+        text = (WIN_ROOT / "bootstrap.ps1").read_text(encoding="utf-8-sig")
+        for line in text.splitlines():
+            self.assertFalse(line.startswith("[CmdletBinding"), msg="Top-level [CmdletBinding()] breaks irm | iex")
+            self.assertFalse(line.startswith("param("), msg="Top-level param() breaks irm | iex")
+
     def test_auto_proxy_discovery_and_one_click_region_sync(self):
         import io
         import tempfile
