@@ -115,6 +115,7 @@ def _cmd_status(as_json: bool) -> int:
         "expected_country": cfg["region"]["expected_country"],
         "strict_v2rayn": cfg["proxy"]["strict_v2rayn"],
         "peer_cli": peer.enabled(INSTALL_BASE),
+        "peer_cli_tools": list(peer.allowed_tools()),
         "firewall": fw,
         "v2rayn": v2,
     }
@@ -130,7 +131,8 @@ def _cmd_status(as_json: bool) -> int:
             v2_txt = f"OK ({v2.get('client') or v2.get('port')}, mode={v2.get('mode', 'auto')})" if v2.get("ok") else f"FAIL ({v2.get('reason')})"
         print(f"  proxy     : {v2_txt}")
         print(f"  region    : expected_country={cfg['region']['expected_country']}  auto_sync={cfg['region']['auto_sync_region']}")
-        print(f"  sandbox   : peer_cli={payload['peer_cli']}  shared_home={cfg['sandbox']['shared_home']}  font_isolation={cfg['sandbox']['font_isolation']}")
+        tools_txt = f" ({','.join(payload['peer_cli_tools'])})" if payload["peer_cli"] else ""
+        print(f"  sandbox   : peer_cli={payload['peer_cli']}{tools_txt}  shared_home={cfg['sandbox']['shared_home']}  font_isolation={cfg['sandbox']['font_isolation']}")
         print("  hint      : run `claude-guard check` for full empirical 13/13 verification")
     return 0 if ok else 2
 
@@ -162,6 +164,7 @@ def _cmd_doctor(as_json: bool) -> int:
         "chrome_present": Path("/opt/google/chrome/chrome").is_file(),
         "fontcache_present": (INSTALL_BASE / "project/fontcache").is_dir(),
         "peer_cli_enabled": peer.enabled(INSTALL_BASE),
+        "peer_cli_tools": list(peer.allowed_tools()),
     }
     healthy = bool(fw["ok"] and v2.get("ok") and shims["local_bin_locked"] and shims["real_claude_bin"])
     info["ok"] = healthy

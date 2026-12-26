@@ -18,9 +18,12 @@ OFFICIAL_ANTHROPIC_HOSTS = frozenset({
 })
 
 DEFAULT_FALLBACK_PORTS = [10808, 7897, 7890, 7891, 6960, 10809, 2080, 12334, 20171, 1080, 8889]
+DEFAULT_PEER_CLI_TOOLS = ["codex", "agy"]
+_PEER_TOOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_RESERVED_PEER_TOOLS = frozenset({"claude", "claude-browser"})
 
 # Only non-security preferences may be overridden in user-writable ~/.config/claude-guard/config.toml.
-# Security policy ([security]) and clock skew ceiling belong exclusively to root-owned /etc/claude-guard/config.toml.
+# Security policy ([security]), clock skew ceiling, and sandbox.peer_cli_tools belong exclusively to root-owned /etc/claude-guard/config.toml.
 USER_OVERRIDABLE_KEYS: dict[str, frozenset[str]] = {
     "proxy": frozenset({"mode", "strict_v2rayn", "v2rayn_port", "v2rayn_dir", "fallback_ports"}),
     "region": frozenset({"expected_country", "auto_sync_region", "confirm_before_sync"}),
@@ -43,6 +46,7 @@ DEFAULT_CONFIG: dict[str, dict[str, Any]] = {
     },
     "sandbox": {
         "peer_cli": False,
+        "peer_cli_tools": list(DEFAULT_PEER_CLI_TOOLS),
         "shared_home": True,
         "font_isolation": True,
     },
@@ -73,7 +77,7 @@ def guard_version() -> str:
                     return v
             except OSError:
                 continue
-    return "1.1.0"
+    return "1.1.1"
 
 
 def _strip_inline_comment(raw: str) -> str:
@@ -272,6 +276,20 @@ def load_config(
         cfg["proxy"]["fallback_ports"] = ports or list(DEFAULT_FALLBACK_PORTS)
     else:
         cfg["proxy"]["fallback_ports"] = list(DEFAULT_FALLBACK_PORTS)
+    raw_tools = cfg["sandbox"].get("peer_cli_tools")
+    if isinstance(raw_tools, list):
+        tools: list[str] = []
+        for item in raw_tools:
+            if (
+                isinstance(item, str)
+                and _PEER_TOOL_RE.fullmatch(item)
+                and item not in _RESERVED_PEER_TOOLS
+                and item not in tools
+            ):
+                tools.append(item)
+        cfg["sandbox"]["peer_cli_tools"] = tools or list(DEFAULT_PEER_CLI_TOOLS)
+    else:
+        cfg["sandbox"]["peer_cli_tools"] = list(DEFAULT_PEER_CLI_TOOLS)
     return cfg
 
 
@@ -317,7 +335,17 @@ def coerce_setting(section: str, key: str, raw_value: str) -> Any:
             raise ValueError(f"{section}.{key} must be >= 0")
         return val
     if isinstance(default_val, list):
-        parts = [p.strip() for p in raw_value.strip().strip("[]").split(",") if p.strip()]
+        parts = [p.strip().strip('"').strip("'") for p in raw_value.strip().strip("[]").split(",") if p.strip()]
+        if section == "sandbox" and key == "peer_cli_tools":
+            tools: list[str] = []
+            for tok in parts:
+                if not _PEER_TOOL_RE.fullmatch(tok) or tok in _RESERVED_PEER_TOOLS:
+                    raise ValueError(f"Invalid peer CLI tool name: {tok!r}")
+                if tok not in tools:
+                    tools.append(tok)
+            if not tools:
+                raise ValueError("sandbox.peer_cli_tools requires at least one valid tool name")
+            return tools
         ports = [int(p) for p in parts]
         if not ports or any(not (1 <= p <= 65535) for p in ports):
             raise ValueError(f"{section}.{key} expects comma-separated valid ports")

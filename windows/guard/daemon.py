@@ -37,7 +37,7 @@ def make_authorizer(monitor: gate.Monitor):
         if monitor.lock.locked() and (monitor.checked == 0 or failed):
             return False
 
-        if monitor.checked == 0 or age > 900 or (failed and age >= gate.FAIL_RETRY_SEC):
+        if monitor.checked == 0 or age > 900 or (failed and age >= monitor.fail_retry_interval()):
             await monitor.check(fast=(monitor.checked > 0))
         elif age > 300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
             monitor.refresh = asyncio.create_task(monitor.check(fast=True))

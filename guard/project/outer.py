@@ -236,7 +236,7 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
     if Path("/opt/google/chrome/chrome").is_file():
         opt.extend(["--ro-bind","/opt/google/chrome","/opt/google/chrome","--ro-bind",str(BASE/"project/claude-browser"),"/opt/claude/claude-browser"])
     if peer_on and (BASE/"project/peer-cli").is_file():
-        for tool in peer.ALLOWED_TOOLS:
+        for tool in peer.allowed_tools():
             opt.extend(["--ro-bind",str(BASE/"project/peer-cli"),"/opt/claude/"+tool])
     opt.extend(["--ro-bind",str(BASE/"project/managed.json"),"/etc/claude-code/managed-settings.json"])
     if info:

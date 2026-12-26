@@ -1,0 +1,6 @@
+[Unit]
+Description=WSL2 Contiguous Memory & Cache Guard (prevents hv_netvsc order:8 failures)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wsl-mem-guard.sh

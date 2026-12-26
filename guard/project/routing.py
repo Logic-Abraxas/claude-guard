@@ -544,8 +544,28 @@ def local_networks():
     now = time.monotonic()
     if _NETS_CACHE[1] is not None and now < _NETS_CACHE[0]:
         return _NETS_CACHE[1]
+    proc = subprocess.Popen(
+        ["/usr/sbin/ip", "-j", "-4", "addr", "show"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        raw, _ = proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        raise TimeoutError("ip addr show timed out")
+    if proc.returncode != 0:
+        raise OSError(f"ip addr show failed ({proc.returncode})")
     result=[]
-    data=json.loads(subprocess.check_output(["/usr/sbin/ip","-j","-4","addr","show"],stdin=subprocess.DEVNULL,timeout=2))
+    data=json.loads(raw)
     for iface in data:
         for addr in iface.get("addr_info",[]):
             result.append(ipaddress.ip_network((addr["local"],addr["prefixlen"]),strict=False))

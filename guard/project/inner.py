@@ -119,7 +119,7 @@ async def main():
     if sys.argv[1:2]==["/opt/claude/claude"]:
         link_legacy_history()
     from browser import start
-    from gate import FAIL_RETRY_SEC, Monitor, PORT, format_report
+    from gate import Monitor, PORT, format_report
     import re, time
     monitor=Monitor(restrict_payload)
     async def authorize(header):
@@ -135,12 +135,14 @@ async def main():
             return True
         age=time.monotonic()-monitor.checked
         failed=any(monitor.items)
-        if monitor.checked==0 or age>900 or (failed and (age>=FAIL_RETRY_SEC or monitor.lock.locked())):
+        retry_sec=monitor.fail_retry_interval()
+        if monitor.checked==0 or age>900 or (failed and (age>=retry_sec or monitor.lock.locked())):
             if monitor.lock.locked():
                 async with monitor.lock:
                     pass
             age=time.monotonic()-monitor.checked
-            if monitor.checked==0 or age>900 or (any(monitor.items) and age>=FAIL_RETRY_SEC):
+            retry_sec=monitor.fail_retry_interval()
+            if monitor.checked==0 or age>900 or (any(monitor.items) and age>=retry_sec):
                 await monitor.check(fast=(monitor.checked>0))
         elif age>300 and not monitor.lock.locked() and (monitor.refresh is None or monitor.refresh.done()):
             monitor.refresh=asyncio.create_task(monitor.check(fast=True))
@@ -169,7 +171,8 @@ async def main():
                 upstream.close()
     monitor_server=await asyncio.start_server(monitor.handle,"127.0.0.1",PORT)
     broker=await start() if os.getenv("SESSION_BROWSER_TZ") and os.path.exists("/opt/google/chrome/chrome") else None
-    peer_server=await asyncio.start_server(peer_relay,"127.0.0.1",18208) if (os.path.exists("/opt/claude/codex") or os.path.exists("/opt/claude/agy")) else None
+    has_peer=os.path.isdir("/opt/claude") and any(name not in ("claude","claude-browser") for name in os.listdir("/opt/claude"))
+    peer_server=await asyncio.start_server(peer_relay,"127.0.0.1",18208) if has_peer else None
     listener = await asyncio.start_server(partial(bridge, host_side=False,authorize=authorize,bridge_token=bridge_token), "127.0.0.1", 6960)
     dns = await asyncio.create_subprocess_exec("/usr/bin/python3", "-I", "/opt/guard/resolver.py", env={**os.environ, "CLAUDE_DOH_PROXY_PORT": "6960"})
     try:

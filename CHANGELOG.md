@@ -3,6 +3,20 @@
 All notable changes to **Claude Guard** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-26
+
+### Fixed
+- **WSL2 Kernel `rtnl_lock` / D-State Chrome Anti-Avalanche Hardening** (zero security downgrade; fail-closed blocking unchanged):
+  - Added exponential backoff on consecutive guard failures (`15s → 30s → 60s → 120s → 240s → 300s`, immediately reset to `0` on recovery; explicit `check` and `submit` hooks remain real-time) across both Linux (`guard/project/gate.py` + `guard/project/inner.py` hot-path `authorize()`) and Windows (`windows/guard/gate.py` + `windows/guard/daemon.py`).
+  - Added kernel uninterruptible-sleep (`D`-state) Chrome circuit-breaker in `guard/project/browser.py`: refuses to spawn additional headless Chrome instances once `>= 3` D-state `chrome` processes are observed, launches browser sandboxes in their own session (`start_new_session=True`), cleans up the full process group (`os.killpg(..., SIGKILL)`), and bounds `proc.wait()` to 3 seconds so the broker itself cannot wedge.
+  - Hardened `guard/project/routing.py` (`local_networks()`) with bounded `Popen.communicate(timeout=2)` / `wait(timeout=1)` cleanup so a wedged `/usr/sbin/ip -j -4 addr show` call fails closed cleanly with `TimeoutError` instead of stalling proxy worker threads.
+
+### Added
+- **Root-Protected Configurable Peer CLI Allowlist (`sandbox.peer_cli_tools`)**:
+  - Administrators can now customize host CLIs exposed via the opt-in WSL2 `peer-cli` broker in `/etc/claude-guard/config.toml` (e.g. `sudo claude-guard config set --system sandbox.peer_cli_tools codex,codex2,agy`; defaults to `["codex", "agy"]`). User-level `config.toml` cannot modify this allowlist.
+- **Optional WSL2 High-Order Memory Guard Templates (`system/wsl-mem-guard/`)**:
+  - Bundled opt-in `99-wsl-memory.conf` sysctl tuning and `wsl-mem-guard.timer`/`.service` reference files to help prevent WSL2 `networkingMode=mirrored` `hv_netvsc` `order:8` allocation failures (not installed automatically by `install.sh` or `.deb`).
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

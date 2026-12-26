@@ -98,8 +98,8 @@ sudo apt-get update && sudo apt-get install -y claude-guard
 
 ```bash
 # 直接下载 GitHub Releases 中的 .deb 包安装
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.0_all.deb
-sudo apt-get install -y ./claude-guard_1.1.0_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.1_all.deb
+sudo apt-get install -y ./claude-guard_1.1.1_all.deb
 ```
 
 或从源码仓库安装（支持 `--enable-peer-cli` 开启沙箱内调用宿主 `codex`/`agy`、`--claude-bin <path>`、`--user <name>` 等参数）：
@@ -237,8 +237,9 @@ claude-guard update                            # 经守卫代理安全升级 Cla
 #    若本机同时装了 v2rayN 但想改用其他代理：
 claude-guard config set proxy.mode any
 
-# 2. 开启 WSL2 沙箱内调用宿主机 codex / agy 多 AI 协作桥接
+# 2. 开启 WSL2 沙箱内调用宿主机 codex / agy 多 AI 协作桥接（如需追加其他宿主 CLI，如 codex2，需 root 修改 --system 白名单）
 claude-guard config set sandbox.peer_cli true
+sudo claude-guard config set --system sandbox.peer_cli_tools codex,codex2,agy
 
 # 3. 修改目标合规国家（默认 US；仅当你的账号对应地区需要时调整）
 claude-guard config set region.expected_country US
@@ -309,7 +310,7 @@ sudo claude-guard config set --system security.require_official_api true
 
 ```text
 claude-guard/
-├── VERSION                            # 单一版本号来源（当前 1.1.0）
+├── VERSION                            # 单一版本号来源（当前 1.1.1）
 ├── LICENSE / SECURITY.md / CHANGELOG.md / CONTRIBUTING.md
 ├── README.md / README.en.md           # 中英双语文档
 ├── assets/                            # 梗图与实机运行截图
@@ -339,6 +340,8 @@ claude-guard/
   * 执行 `sudo systemctl restart claude-doh.service claude-dns-guard.service` 即可。
 * **Q4：`v2rayN` 界面明明开启了 TUN 模式，但第 13 项仍报 `Windows TUN 网卡(singbox_tun)未连接`**
   * 旧版 `v2rayN` 固定 TUN IPv4 为 `172.18.0.1/30`，常与 Windows Hyper-V `Default Switch` 随机网段撞车导致 `sing-box` 静默退出。推荐升级至 **`v2rayN >= 7.24`**，在 **设置 → 参数设置 → TUN 模式设置** 中将 **IPv4 地址** 改为 `10.1.0.1/30`（保持 `EnableLegacyProtect` 开启）；临时解法可在管理员 PowerShell 执行 `net stop hns && net start hns` 后重开 TUN。
+* **Q5：WSL2 `networkingMode=mirrored` 长时间高负载下出现不可杀死的 `D` 状态无头 Chrome 或 Load 飙升**
+  * `v1.1.1+` 已内置失败指数退避（`15s → 30s → 60s → 120s → 240s → 300s`）、`D` 状态 Chrome `>= 3` 熔断及进程组清理（安全拦截策略 100% 不降级）。若宿主机内核仍偶发 `hv_netvsc` `order:8` 内存碎片分配失败，可按需部署 [`system/wsl-mem-guard/`](system/wsl-mem-guard/README.md) 中的可选 sysctl 与定时整理模板。
 
 ---
 

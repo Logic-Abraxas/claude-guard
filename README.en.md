@@ -1,4 +1,4 @@
-# Claude Guard
+<h1 align="center">Claude Guard</h1>
 
 <p align="center">
   <a href="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml"><img src="https://github.com/Logic-Abraxas/claude-guard/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -59,8 +59,8 @@ sudo apt-get update && sudo apt-get install -y claude-guard
 
 ```bash
 # Direct .deb from GitHub Releases
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.0_all.deb
-sudo apt-get install -y ./claude-guard_1.1.0_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.1_all.deb
+sudo apt-get install -y ./claude-guard_1.1.1_all.deb
 
 # Or from source
 git clone https://github.com/Logic-Abraxas/claude-guard.git
@@ -159,7 +159,9 @@ Security-critical settings (`[security]`, `max_clock_skew_sec`, and local daemon
 claude-guard config set proxy.mode any
 
 # Enable WSL2 sandbox peer-CLI broker for calling host `codex` / `agy`
+# (Admins can customize the root-protected allowlist via `--system sandbox.peer_cli_tools`)
 claude-guard config set sandbox.peer_cli true
+sudo claude-guard config set --system sandbox.peer_cli_tools codex,codex2,agy
 
 # Customize target compliance country (default: US)
 claude-guard config set region.expected_country US

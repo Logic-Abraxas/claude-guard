@@ -3,6 +3,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import subprocess
 from functools import partial
 from pathlib import Path
@@ -68,6 +69,7 @@ WEBRTC_JS = """<body><script>
 PROBE = "data:text/html," + quote(LOCALE_JS)
 WEBRTC_PROBE = "data:text/html," + quote(WEBRTC_JS)
 PORT = 18207
+D_STATE_CHROME_LIMIT = 3
 _GUARD_DIR = Path(__file__).resolve().parent
 
 
@@ -158,12 +160,38 @@ def measure(zone, lang):
     return tuple(json.loads(match[1]))
 
 
+def _d_state_chrome_count(proc_root="/proc"):
+    """Count chrome processes stuck in kernel uninterruptible sleep (D state)."""
+    count = 0
+    try:
+        for entry in os.scandir(proc_root):
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(os.path.join(proc_root, entry.name, "stat"), "r", encoding="utf-8", errors="ignore") as f:
+                    stat_line = f.read()
+                rparen = stat_line.rfind(")")
+                if rparen == -1:
+                    continue
+                comm = stat_line[stat_line.find("(") + 1 : rparen]
+                state = stat_line[rparen + 2 : rparen + 3]
+                if state == "D" and comm == "chrome":
+                    count += 1
+            except OSError:
+                continue
+    except OSError:
+        return 0
+    return count
+
+
 async def serve(reader, writer, sem):
     proc = None
     try:
         url = (await asyncio.wait_for(reader.readline(), 2)).decode().strip()
         mode = url if url in ("--locale", "--webrtc", "--probe") else "url"
         u = urlsplit(url)
+        if _d_state_chrome_count() >= D_STATE_CHROME_LIMIT:
+            raise ValueError("kernel D-state chrome deadlock detected; refusing to spawn more")
         if sem.locked() or (mode == "url" and (len(url) > 8192 or u.scheme != "https" or not u.hostname or u.username or u.password or u.port not in (None, 443))):
             raise ValueError("HTTPS URL required or browser busy")
         async with sem:
@@ -173,6 +201,7 @@ async def serve(reader, writer, sem):
             proc = await asyncio.create_subprocess_exec(
                 *cmd(os.environ["SESSION_BROWSER_TZ"], os.environ["SESSION_BROWSER_LANG"], target_url, offline=offline, virtual_time_ms=vtime),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                start_new_session=True,
             )
 
             async def collect():
@@ -212,8 +241,18 @@ async def serve(reader, writer, sem):
         writer.write(b"ERROR: browser unavailable, busy or page out of bounds\n")
     finally:
         if proc and proc.returncode is None:
-            proc.kill()
-            await proc.wait()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), 3)
+            except (asyncio.TimeoutError, OSError):
+                pass
         try:
             await writer.drain()
         except OSError:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Periodically guard WSL2 high-order contiguous memory
+
+[Timer]
+OnBootSec=3min
+OnActiveSec=5min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

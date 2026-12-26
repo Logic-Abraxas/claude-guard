@@ -26,8 +26,11 @@ confirm_before_sync = true
 max_clock_skew_sec = 60
 
 [sandbox]
-# Allow sandboxed Claude Code to invoke host `codex` and `agy` CLIs via allowlisted /run/claude-bridge broker
+# Allow sandboxed Claude Code to invoke allowlisted host peer CLIs via /run/claude-bridge broker
 peer_cli = false
+# Root-only allowlist of host CLI basenames exposed inside /opt/claude when peer_cli = true
+# Example: peer_cli_tools = ["codex", "codex2", "agy"]
+peer_cli_tools = ["codex", "agy"]
 # Share unified sandbox home (~/.local/share/claude-project-homes/shared) across directories for multi-session visibility
 shared_home = true
 # Isolate headless Chrome fonts to Latin-only (Liberation + DejaVu) with pre-warmed fontcache

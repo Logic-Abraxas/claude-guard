@@ -347,6 +347,46 @@ class TestBrowserAndGate(unittest.TestCase):
             saved = panel.load_browser_region() if False else None
             self.assertTrue(br_file.is_file())
 
+    def test_windows_gate_exponential_backoff_and_authorizer(self):
+        import time
+        from unittest import mock
+
+        mon = gate.Monitor()
+        for streak, exp in enumerate((15, 15, 30, 60, 120, 240, 300, 300)):
+            mon.fail_streak = streak
+            self.assertEqual(mon.fail_retry_interval(), exp)
+
+        async def run():
+            calls = []
+
+            async def fake_measure(fast=False):
+                calls.append(fast)
+                if len(calls) <= 2:
+                    return {"items": gate.empty("proxy down"), "meta": {}}
+                return {"items": [""] * len(gate.NAMES), "meta": {"trace": ["1.2.3.4", "US"]}}
+
+            mon2 = gate.Monitor(measure_fn=fake_measure)
+            auth = daemon.make_authorizer(mon2)
+            await mon2.check(fast=False)
+            await mon2.check(fast=True)
+            self.assertEqual(mon2.fail_streak, 2)
+            self.assertEqual(mon2.fail_retry_interval(), 30)
+
+            # At age=20s (< 30s backoff), authorizer stays fail-closed without triggering a new check
+            mon2.checked = time.monotonic() - 20.0
+            ok1 = await auth(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
+            self.assertFalse(ok1)
+            self.assertEqual(len(calls), 2)
+
+            # Once age >= 30s, authorizer retries, succeeds, and resets fail_streak to 0
+            mon2.checked = time.monotonic() - 31.0
+            ok2 = await auth(b"CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: api.anthropic.com:443\r\n\r\n")
+            self.assertTrue(ok2)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(mon2.fail_streak, 0)
+
+        asyncio.run(run())
+
 
 if __name__ == "__main__":
     unittest.main()

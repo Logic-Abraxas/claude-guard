@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -28,7 +29,7 @@ def _recv_exact(sock, n):
 
 def main():
     tool = os.path.basename(sys.argv[0])
-    if tool not in ("codex", "agy"):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", tool) or tool in ("claude", "claude-browser"):
         sys.stderr.write(f"peer-cli: unsupported command name '{tool}'\n")
         return 2
 

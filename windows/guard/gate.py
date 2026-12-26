@@ -31,6 +31,7 @@ NAMES = (
 IDLE_REFRESH_SEC = 300
 FULL_TTL_SEC = 600
 FAIL_RETRY_SEC = 15
+FAIL_RETRY_MAX_SEC = 300
 
 
 def gate_port() -> int:
@@ -153,6 +154,10 @@ class Monitor:
         self.full_trace: list[str] | None = None
         self.full_browser_meta: dict[str, Any] = {}
         self.refresh: asyncio.Task | None = None
+        self.fail_streak: int = 0
+
+    def fail_retry_interval(self) -> int:
+        return min(FAIL_RETRY_MAX_SEC, FAIL_RETRY_SEC * (2 ** min(max(self.fail_streak - 1, 0), 5)))
 
     async def _run_measure(self, fast: bool) -> tuple[list[str], dict[str, Any]]:
         if self._measure_fn is not None:
@@ -188,8 +193,14 @@ class Monitor:
             return values, meta
         except Exception:
             if p.returncode is None:
-                p.kill()
-                await p.wait()
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+                try:
+                    await asyncio.wait_for(p.wait(), 3)
+                except (asyncio.TimeoutError, OSError):
+                    pass
             return empty("未取得完整检测报告"), {}
 
     async def check(self, fast: bool = False) -> list[str]:
@@ -214,6 +225,8 @@ class Monitor:
             self.items = values
             self.meta = meta
             self.checked = time.monotonic()
+            if not any(values):
+                self.fail_streak = 0
             if not use_fast and not any(values):
                 self.full_checked = self.checked
                 self.full_trace = meta.get("trace")
@@ -223,6 +236,7 @@ class Monitor:
                     if k in meta
                 }
             elif any(values):
+                self.fail_streak += 1
                 self.full_checked = 0.0
                 self.full_trace = None
                 self.full_browser_meta = {}
@@ -266,7 +280,7 @@ class Monitor:
             elif action in ("submit", "client-submit"):
                 items = await self.check(fast=True)
             elif action in ("status", "footer", "client-status"):
-                retry_sec = FAIL_RETRY_SEC if any(self.items) else IDLE_REFRESH_SEC
+                retry_sec = self.fail_retry_interval() if any(self.items) else IDLE_REFRESH_SEC
                 if (
                     time.monotonic() - self.checked >= retry_sec
                     and not self.lock.locked()

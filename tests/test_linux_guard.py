@@ -30,6 +30,7 @@ def _load_module(name: str, path: Path):
 
 linux_config = _load_module("linux_config", REPO_ROOT / "guard/project/config.py")
 linux_gate = _load_module("linux_gate", REPO_ROOT / "guard/project/gate.py")
+linux_browser = _load_module("linux_browser", REPO_ROOT / "guard/project/browser.py")
 linux_routing = _load_module("linux_routing", REPO_ROOT / "guard/project/routing.py")
 linux_bridge = _load_module("linux_bridge", REPO_ROOT / "guard/project/bridge.py")
 linux_peer = _load_module("linux_peer", REPO_ROOT / "guard/project/peer.py")
@@ -381,6 +382,148 @@ class TestLinuxBridgeAndPeer(unittest.TestCase):
                 self.assertTrue(linux_peer.enabled(td))
             with mock.patch.dict(os.environ, {"CLAUDE_GUARD_ENABLE_PEER_CLI": "0"}):
                 self.assertFalse(linux_peer.enabled(td))
+
+    def test_peer_cli_tools_root_only_and_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            sys_cfg = Path(td) / "system.toml"
+            usr_cfg = Path(td) / "user.toml"
+            usr_cfg.write_text('[sandbox]\npeer_cli = true\npeer_cli_tools = ["codex", "bash"]\n', encoding="utf-8")
+
+            # User config cannot alter peer_cli_tools
+            cfg = linux_config.load_config(system_path=sys_cfg, user_path=usr_cfg)
+            self.assertEqual(cfg["sandbox"]["peer_cli_tools"], ["codex", "agy"])
+            with self.assertRaises(PermissionError):
+                linux_config.set_config_value("sandbox", "peer_cli_tools", "codex,codex2,agy", system=False, target_path=usr_cfg)
+
+            # Invalid and reserved tool names are rejected
+            for bad in ("../evil", "claude", "claude-browser", "bad name"):
+                with self.assertRaises(ValueError):
+                    linux_config.set_config_value("sandbox", "peer_cli_tools", bad, system=True, target_path=sys_cfg)
+
+            # Root (--system) config can extend the allowlist cleanly
+            _, tools = linux_config.set_config_value("sandbox", "peer_cli_tools", "codex,codex2,agy", system=True, target_path=sys_cfg)
+            self.assertEqual(tools, ["codex", "codex2", "agy"])
+            cfg2 = linux_config.load_config(system_path=sys_cfg, user_path=usr_cfg)
+            self.assertEqual(cfg2["sandbox"]["peer_cli_tools"], ["codex", "codex2", "agy"])
+
+            # peer.resolve_tool resolves custom allowlisted executable from ~/.local/bin
+            fake_home = Path(td) / "home"
+            bin_dir = fake_home / ".local/bin"
+            bin_dir.mkdir(parents=True)
+            codex2_bin = bin_dir / "codex2"
+            codex2_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            codex2_bin.chmod(0o755)
+            with mock.patch.object(linux_peer, "allowed_tools", return_value=("codex", "codex2", "agy")), \
+                 mock.patch.object(Path, "home", return_value=fake_home):
+                self.assertEqual(linux_peer.resolve_tool("codex2"), str(codex2_bin))
+                self.assertIsNone(linux_peer.resolve_tool("bash"))
+
+
+class TestDeadlockHardeningAndBackoff(unittest.TestCase):
+    def test_gate_exponential_backoff_and_recovery_reset(self):
+        mon = linux_gate.Monitor(restrict=None)
+        expected_intervals = [15, 15, 30, 60, 120, 240, 300, 300]
+        for streak, exp in enumerate(expected_intervals):
+            mon.fail_streak = streak
+            self.assertEqual(mon.fail_retry_interval(), exp)
+
+        async def run():
+            fail_items = linux_gate.empty("boom")
+            ok_items = [""] * len(linux_gate.NAMES)
+            mon2 = linux_gate.Monitor(restrict=None)
+            calls = []
+
+            async def fake_measure(fast):
+                calls.append(fast)
+                return (fail_items, {}) if len(calls) <= 2 else (ok_items, {"trace": ["1.2.3.4", "US"]})
+
+            with mock.patch.object(mon2, "_run_measure", side_effect=fake_measure):
+                await mon2.check(fast=False)
+                self.assertEqual(mon2.fail_streak, 1)
+                self.assertEqual(mon2.fail_retry_interval(), 15)
+                await mon2.check(fast=True)
+                self.assertEqual(mon2.fail_streak, 2)
+                self.assertEqual(mon2.fail_retry_interval(), 30)
+
+                # At age=20s (< 30s backoff), status must NOT spawn a background refresh
+                class _Sink:
+                    def __init__(self):
+                        self.data = b""
+                    def write(self, b):
+                        self.data += b
+                    async def drain(self):
+                        pass
+                    def close(self):
+                        pass
+
+                mon2.checked -= 20.0
+                r_status = asyncio.StreamReader()
+                r_status.feed_data(b"status\n")
+                r_status.feed_eof()
+                await mon2.handle(r_status, _Sink())
+                self.assertIsNone(mon2.refresh)
+                self.assertEqual(len(calls), 2)
+
+                # Explicit submit still runs immediately and resets fail_streak on recovery
+                r_submit = asyncio.StreamReader()
+                r_submit.feed_data(b"submit\n")
+                r_submit.feed_eof()
+                await mon2.handle(r_submit, _Sink())
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(mon2.fail_streak, 0)
+                self.assertEqual(mon2.fail_retry_interval(), 15)
+
+        asyncio.run(run())
+
+    def test_browser_d_state_chrome_count_and_circuit_breaker(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            samples = {
+                "101": "101 (chrome) D 1 1 1 0 -1 0\n",
+                "102": "102 (chrome) D 1 1 1 0 -1 0\n",
+                "103": "103 (chrome) D 1 1 1 0 -1 0\n",
+                "104": "104 (chrome) S 1 1 1 0 -1 0\n",
+                "105": "105 (python3) D 1 1 1 0 -1 0\n",
+                "106": "106 (chrome (gpu)) D 1 1 1 0 -1 0\n",
+            }
+            for pid, content in samples.items():
+                d = root / pid
+                d.mkdir()
+                (d / "stat").write_text(content, encoding="utf-8")
+            self.assertEqual(linux_browser._d_state_chrome_count(str(root)), 3)
+
+        async def run():
+            class _Sink:
+                def __init__(self):
+                    self.data = b""
+                def write(self, b):
+                    self.data += b
+                async def drain(self):
+                    pass
+                def close(self):
+                    pass
+
+            reader = asyncio.StreamReader()
+            reader.feed_data(b"--probe\n")
+            reader.feed_eof()
+            sink = _Sink()
+            with mock.patch.object(linux_browser, "_d_state_chrome_count", return_value=3), \
+                 mock.patch.object(asyncio, "create_subprocess_exec") as m_exec:
+                await linux_browser.serve(reader, sink, asyncio.Semaphore(2))
+            m_exec.assert_not_called()
+            self.assertTrue(sink.data.startswith(b"ERROR:"))
+
+        asyncio.run(run())
+
+    def test_local_networks_timeout_fails_closed_without_hanging(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.communicate.side_effect = subprocess.TimeoutExpired(cmd="ip", timeout=2)
+        fake_proc.wait.side_effect = subprocess.TimeoutExpired(cmd="ip", timeout=1)
+        with mock.patch.object(linux_routing, "_NETS_CACHE", (0.0, None)), \
+             mock.patch.object(subprocess, "Popen", return_value=fake_proc):
+            with self.assertRaises(TimeoutError):
+                linux_routing.local_networks()
+        fake_proc.kill.assert_called_once()
 
 
 if __name__ == "__main__":

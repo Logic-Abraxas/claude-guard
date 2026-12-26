@@ -33,14 +33,25 @@ def enabled(base_dir):
     return False
 
 
+def allowed_tools():
+    try:
+        import config
+        raw = config.load_config()["sandbox"].get("peer_cli_tools")
+        if isinstance(raw, list) and raw:
+            return tuple(raw)
+    except Exception:
+        pass
+    return ALLOWED_TOOLS
+
+
 def resolve_tool(tool):
-    if tool not in ALLOWED_TOOLS:
+    if tool not in allowed_tools():
         return None
     home = Path.home()
-    candidates = {
-        "codex": [home / ".npm-global/bin/codex", Path("/usr/local/bin/codex")],
-        "agy": [home / ".local/bin/agy", Path("/usr/local/bin/agy")],
-    }[tool]
+    if tool == "codex":
+        candidates = [home / ".npm-global/bin/codex", home / ".local/bin/codex", Path("/usr/local/bin/codex")]
+    else:
+        candidates = [home / ".local/bin" / tool, home / ".npm-global/bin" / tool, Path("/usr/local/bin") / tool]
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):
             return str(cand)
@@ -149,7 +160,7 @@ async def handle_peer(reader, writer, session_cwd):
         req = json.loads(payload.decode("utf-8"))
         tool = req.get("tool")
         args = req.get("args")
-        if tool not in ALLOWED_TOOLS or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        if tool not in allowed_tools() or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
             await _send_frame(writer, write_lock, b"E", f"peer-cli: disallowed tool or args ({tool!r})\n".encode("utf-8"))
             await _send_frame(writer, write_lock, b"X", json.dumps({"rc": 2}).encode())
             return
