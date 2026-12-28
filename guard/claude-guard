@@ -252,6 +252,14 @@ def _cmd_update() -> int:
     return subprocess.run([wrapper, "update"]).returncode
 
 
+def _cmd_browser(args: list[str]) -> int:
+    import gui_browser  # noqa: E402
+    forwarded = list(args)
+    if not any(f in forwarded for f in ("--check", "--foreground", "--detach", "-h", "--help")):
+        forwarded = ["--detach", *forwarded]
+    return gui_browser.main(forwarded)
+
+
 def _usage() -> None:
     print(
         f"claude-guard {config.guard_version()} (linux/wsl2)\n"
@@ -268,6 +276,7 @@ def _usage() -> None:
         "  sync-region                      Align Ubuntu system & browser timezone/language to current exit IP\n"
         "  firewall status                  Inspect systemd guard services, cgroup inode, and iptables rules\n"
         "  logs                             Show recent guard service and sandbox asyncio logs\n"
+        "  browser [url] [--cjk] [--check]  Launch Fail-Closed font-isolated Chrome for claude.ai / OAuth\n"
         "  update                           Upgrade Claude Code CLI safely through the guard proxy\n"
     )
 
@@ -297,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if fw["ok"] else 2
     if sub == "logs":
         return _cmd_logs()
+    if sub == "browser":
+        return _cmd_browser(rest)
     if sub == "update":
         return _cmd_update()
     print(f"Unknown command: {sub} (run `claude-guard --help` for usage)", file=sys.stderr)

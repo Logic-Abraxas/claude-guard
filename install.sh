@@ -206,6 +206,7 @@ cp -f \
   "$REPO_DIR/guard/project/fonts.conf" \
   "$REPO_DIR/guard/project/gate-client" \
   "$REPO_DIR/guard/project/gate.py" \
+  "$REPO_DIR/guard/project/gui_browser.py" \
   "$REPO_DIR/guard/project/group" \
   "$REPO_DIR/guard/project/hostgate.py" \
   "$REPO_DIR/guard/project/hosts" \
@@ -297,6 +298,7 @@ chmod 0755 \
   "$INSTALL_BASE/project/claude-browser" \
   "$INSTALL_BASE/project/distro-region" \
   "$INSTALL_BASE/project/gate-client" \
+  "$INSTALL_BASE/project/gui_browser.py" \
   "$INSTALL_BASE/project/network" \
   "$INSTALL_BASE/project/peer-cli"
 ln -sfn "$INSTALL_BASE/claude-guard" /usr/local/bin/claude-guard
@@ -367,6 +369,8 @@ if [[ -e "$LINK_PATH" && ! -L "$LINK_PATH" ]]; then
 fi
 ln -sfn "$INSTALL_BASE/entry" "$LINK_PATH"
 chown -h "$TARGET_USER:$TARGET_USER" "$LINK_PATH"
+ln -sfn "$INSTALL_BASE/project/gui_browser.py" "$TARGET_HOME/.local/bin/claude-browser"
+chown -h "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/bin/claude-browser"
 
 NPM_LINK_PATH="$TARGET_HOME/.npm-global/bin/claude"
 if [[ "$CLAUDE_REAL_BIN" == *"@anthropic-ai/claude-code"* && -d "$TARGET_HOME/.npm-global/bin" ]]; then

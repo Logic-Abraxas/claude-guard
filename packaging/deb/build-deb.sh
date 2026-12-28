@@ -53,11 +53,12 @@ for f in \
   install -m 0644 "$REPO_DIR/guard/project/$f" "$BASE/project/$f"
 done
 
-for f in claude-browser distro-region gate-client network peer-cli; do
+for f in claude-browser distro-region gate-client gui_browser.py network peer-cli; do
   install -m 0755 "$REPO_DIR/guard/project/$f" "$BASE/project/$f"
 done
 
 ln -s /usr/local/lib/claude-dns-guard/claude-guard "$STAGE/usr/local/bin/claude-guard"
+ln -s /usr/local/lib/claude-dns-guard/project/gui_browser.py "$STAGE/usr/local/bin/claude-browser"
 
 # System integration & config template (preserved as conffile on upgrades)
 install -m 0644 "$REPO_DIR/system/config.example.toml" "$STAGE/etc/claude-guard/config.toml"
@@ -148,6 +149,8 @@ PY
   install -d -m 0755 -o "$TARGET_USER" -g "$TARGET_USER" "$TARGET_HOME/.local/bin"
   ln -sfn "$INSTALL_BASE/entry" "$TARGET_HOME/.local/bin/claude"
   chown -h "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/bin/claude"
+  ln -sfn "$INSTALL_BASE/project/gui_browser.py" "$TARGET_HOME/.local/bin/claude-browser"
+  chown -h "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local/bin/claude-browser"
   if [[ "$CLAUDE_REAL_BIN" == *"@anthropic-ai/claude-code"* && -d "$TARGET_HOME/.npm-global/bin" ]]; then
     ln -sfn "$INSTALL_BASE/entry" "$TARGET_HOME/.npm-global/bin/claude"
     chown -h "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.npm-global/bin/claude"

@@ -663,5 +663,146 @@ class TestDeadlockHardeningAndBackoff(unittest.TestCase):
         asyncio.run(run())
 
 
+
+
+class TestGuiBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.gui = _load_module("linux_gui_browser", REPO_ROOT / "guard/project/gui_browser.py")
+
+    def test_normalize_url_allows_https_and_oauth_callback_only(self):
+        self.assertEqual(self.gui.normalize_url(""), "https://claude.ai")
+        self.assertEqual(self.gui.normalize_url("about:blank"), "about:blank")
+        self.assertEqual(self.gui.normalize_url("chrome://newtab"), "chrome://newtab")
+        self.assertEqual(self.gui.normalize_url("claude.ai/login"), "https://claude.ai/login")
+        self.assertEqual(
+            self.gui.normalize_url("http://localhost:54321/callback?code=abc"),
+            "http://localhost:54321/callback?code=abc",
+        )
+        for bad in (
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://example.com/",
+            "http://localhost:10808/callback?x=1",
+            "http://localhost:54321/admin",
+            "https://claude.ai/foo\r\nInjected: 1",
+        ):
+            with self.assertRaises(ValueError):
+                self.gui.normalize_url(bad)
+
+    def test_oauth_callback_request_line_filter(self):
+        ok = self.gui.is_allowed_oauth_callback(b"GET http://localhost:41234/callback?code=xyz HTTP/1.1")
+        self.assertEqual(ok, (b"GET", 41234, b"/callback?code=xyz", b"HTTP/1.1"))
+        ok2 = self.gui.is_allowed_oauth_callback(b"GET http://127.0.0.1:41234/oauth/done HTTP/1.1")
+        self.assertEqual(ok2, (b"GET", 41234, b"/oauth/done", b"HTTP/1.1"))
+        # Blocked proxy/guard ports and non-callback paths
+        self.assertIsNone(self.gui.is_allowed_oauth_callback(b"GET http://127.0.0.1:10808/callback HTTP/1.1"))
+        self.assertIsNone(self.gui.is_allowed_oauth_callback(b"GET http://127.0.0.1:18960/callback HTTP/1.1"))
+        self.assertIsNone(self.gui.is_allowed_oauth_callback(b"GET http://localhost:80/callback HTTP/1.1"))
+        self.assertIsNone(self.gui.is_allowed_oauth_callback(b"GET http://localhost:41234/secret HTTP/1.1"))
+        self.assertIsNone(self.gui.is_allowed_oauth_callback(b"GET http://169.254.169.254:80/latest/meta-data/ HTTP/1.1"))
+
+    def test_ensure_clean_preferences_preserves_existing_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp) / "profile"
+            (prof / "Default").mkdir(parents=True)
+            (prof / "Default" / "Preferences").write_text(
+                json.dumps({"bookmark_bar": {"show": True}, "intl": {"accept_languages": "zh-CN,en-US"}}),
+                encoding="utf-8",
+            )
+            p = self.gui.ensure_clean_preferences(prof, "en-US")
+            data = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(data["bookmark_bar"], {"show": True})
+            self.assertEqual(data["intl"]["accept_languages"], "en-US,en")
+            self.assertEqual(data["profile"]["default_content_setting_values"]["geolocation"], 2)
+            self.assertFalse(data["translate"]["enabled"])
+
+    def test_build_fonts_conf_strict_vs_cjk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            strict_p = self.gui.build_fonts_conf(Path(tmp) / "strict.conf", "/opt/guard/fontcache", allow_cjk=False)
+            strict_xml = strict_p.read_text(encoding="utf-8")
+            self.assertIn("/usr/share/fonts/truetype/liberation", strict_xml)
+            self.assertIn("/usr/share/fonts/truetype/dejavu", strict_xml)
+            self.assertNotIn("noto", strict_xml.lower())
+
+            cjk_p = self.gui.build_fonts_conf(Path(tmp) / "cjk.conf", "/opt/guard/fontcache", allow_cjk=True)
+            cjk_xml = cjk_p.read_text(encoding="utf-8")
+            self.assertIn("/usr/share/fonts/opentype/noto", cjk_xml)
+            self.assertNotIn("msyh", cjk_xml.lower())
+
+    def test_host_bridge_allows_local_oauth_callback_and_blocks_ssrf(self):
+        async def run():
+            # Start ephemeral mock OAuth callback listener on host 127.0.0.1
+            async def oauth_cb(r, w):
+                req = await r.readuntil(b"\r\n\r\n")
+                first = req.split(b"\r\n")[0]
+                body = b"OAUTH_OK:" + first
+                w.write(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+                await w.drain()
+                w.close()
+
+            cb_srv = await asyncio.start_server(oauth_cb, "127.0.0.1", 0)
+            cb_port = cb_srv.sockets[0].getsockname()[1]
+            token = "test-secret-token"
+            hb = self.gui.HostBridge(token)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                sock_path = os.path.join(tmp, "bridge.sock")
+                b_srv = await asyncio.start_unix_server(hb.handle_client, sock_path)
+                try:
+                    # 1. Valid OAuth callback passes through
+                    r, w = await asyncio.open_unix_connection(sock_path)
+                    w.write(
+                        f"GUARD AUTH {token}\r\n"
+                        f"GET http://localhost:{cb_port}/callback?code=abc HTTP/1.1\r\n"
+                        f"Host: localhost:{cb_port}\r\n\r\n".encode()
+                    )
+                    await w.drain()
+                    resp = await asyncio.wait_for(r.read(4096), 3)
+                    w.close()
+                    self.assertIn(b"200 OK", resp)
+                    self.assertIn(b"OAUTH_OK:GET /callback?code=abc HTTP/1.1", resp)
+
+                    # 2. Non-callback localhost path is 403 blocked
+                    r2, w2 = await asyncio.open_unix_connection(sock_path)
+                    w2.write(
+                        f"GUARD AUTH {token}\r\n"
+                        f"GET http://localhost:{cb_port}/admin HTTP/1.1\r\n"
+                        f"Host: localhost:{cb_port}\r\n\r\n".encode()
+                    )
+                    await w2.drain()
+                    resp2 = await asyncio.wait_for(r2.read(4096), 3)
+                    w2.close()
+                    self.assertIn(b"403 Forbidden", resp2)
+
+                    # 3. Wrong auth token is 403 blocked
+                    r3, w3 = await asyncio.open_unix_connection(sock_path)
+                    w3.write(
+                        f"GUARD AUTH wrong\r\n"
+                        f"GET http://localhost:{cb_port}/callback?code=abc HTTP/1.1\r\n\r\n".encode()
+                    )
+                    await w3.drain()
+                    resp3 = await asyncio.wait_for(r3.read(4096), 3)
+                    w3.close()
+                    self.assertIn(b"403 Forbidden", resp3)
+
+                    # 4. Metadata SSRF is 403 blocked
+                    r4, w4 = await asyncio.open_unix_connection(sock_path)
+                    w4.write(
+                        f"GUARD AUTH {token}\r\n"
+                        f"CONNECT 169.254.169.254:443 HTTP/1.1\r\nHost: 169.254.169.254:443\r\n\r\n".encode()
+                    )
+                    await w4.drain()
+                    resp4 = await asyncio.wait_for(r4.read(4096), 3)
+                    w4.close()
+                    self.assertIn(b"403 Forbidden", resp4)
+                finally:
+                    b_srv.close()
+                    cb_srv.close()
+                    await asyncio.gather(b_srv.wait_closed(), cb_srv.wait_closed())
+
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()

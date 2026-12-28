@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import firewall, gate, panel, routing
+from . import browser, firewall, gate, panel, routing
 from .config import (
     INSTALL_BASE,
     MANAGED_SETTINGS_PATH,
@@ -327,6 +327,11 @@ def _sanitize_env(cfg: dict[str, dict[str, Any]], meta: dict[str, Any]) -> dict[
     target_locale = f"{lang_code}_{cc}.UTF-8"
     env["LANG"] = target_locale
     env["LC_ALL"] = target_locale
+    # Prefer isolated Claude browser wrapper over system default Edge/Chrome when CLI opens OAuth URLs
+    for cand in (Path.home() / ".local" / "bin" / "claude-browser.cmd", INSTALL_BASE / "bin" / "claude-browser.cmd"):
+        if cand.is_file():
+            env["BROWSER"] = str(cand)
+            break
     return env
 
 
@@ -425,6 +430,7 @@ def run_guard_cli(args: list[str]) -> int:
             "  daemon start|stop|status         管理本地守卫代理/DoH/门禁后台服务\n"
             "  sync-region                      一键同步 Windows 系统时区、语言与浏览器区域至当前出口 IP\n"
             "  sync-tz                          同 sync-region（兼容别名）\n"
+            "  browser [url] [--cjk] [--local]  启动隔离浏览器访问 claude.ai / OAuth（优先 WSLg 0 分字体隔离）\n"
             "  update                           经守卫代理安全升级官方 Claude Code CLI\n"
         )
         return 0
@@ -525,6 +531,43 @@ def run_guard_cli(args: list[str]) -> int:
         else:
             print(reply.get("stdout") or "")
         return 0 if reply.get("ok") else 2
+
+    if sub == "browser":
+        allow_cjk = any(f in rest for f in ("--cjk", "--allow-cjk-font"))
+        local_only = "--local" in rest
+        check_only = "--check" in rest
+        blank = "--blank" in rest
+        urls = [a for a in rest if not a.startswith("-")]
+        target_url = urls[0] if urls else ("chrome://newtab" if blank else "https://claude.ai")
+        cfg = load_config()
+        guard_proxy_port = int(cfg["proxy"].get("guard_proxy_port") or 18960)
+        br_state = panel.load_browser_region()
+        lang = (br_state["lang"] if (br_state and br_state.get("lang")) else f"{panel._COMMON_LANG.get(str(cfg['region'].get('expected_country') or 'US').upper(), 'en')}-{str(cfg['region'].get('expected_country') or 'US').upper()}")
+        use_wsl = (not local_only) and (browser.detect_wsl_isolated_browser() is not None)
+        if not use_wsl:
+            if not start_daemon():
+                print("已阻断启动隔离浏览器：守卫后台服务不可用。", file=sys.stderr)
+                return 2
+            report_reply = _gate_rpc("report", timeout=45.0)
+            items = report_reply.get("items") or gate.empty("未取得检测结果")
+            if any(items):
+                print("已阻断启动隔离浏览器：未通过全部 13 项安全门禁。", file=sys.stderr)
+                print(gate.format_report(items, report_reply.get("meta") or {}), file=sys.stderr)
+                return 2
+        try:
+            ok, msg = browser.launch_isolated_browser(
+                target_url,
+                proxy_port=guard_proxy_port,
+                lang=lang,
+                allow_cjk=allow_cjk,
+                local_only=local_only,
+                check_only=check_only,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 2
 
     if sub == "update":
         return _handle_safe_update()

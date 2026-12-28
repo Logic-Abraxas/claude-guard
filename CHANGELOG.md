@@ -3,6 +3,21 @@
 All notable changes to **Claude Guard** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.4] - 2026-12-28
+
+### Added
+- **Fail-Closed Interactive Isolated Browser (`claude-guard browser` / `claude-browser`)** across WSL2/Linux and Windows:
+  - Added `guard/project/gui_browser.py` launching real interactive Google Chrome via WSLg inside an isolated network namespace (`unshare --net`) + `bubblewrap` sandbox with preflight proxy/exit-country verification.
+  - **Strict Font & Home Isolation**: Masks host `/usr/share/fonts` and `$HOME` with `tmpfs`, binding only `Liberation` & `DejaVu` fonts (`0` Chinese/vendor fonts detected; drops browser fingerprint risk from Medium to Low). Optional `--cjk` / `--allow-cjk-font` mounts only open-source `Noto CJK` for readable Chinese web UI while still hiding Windows/vendor fonts.
+  - **Policy, Locale & Single-Instance Control**: Mounts enterprise `chrome-policy.json` (`DefaultGeolocationSetting: 2`, `WebRtcIPHandling: disable_non_proxied_udp`, translate/spellcheck/telemetry disabled), enforces clean `intl.accept_languages = "en-US,en"` in the persistent profile, aligns `TZ` + `/etc/localtime` to the verified exit IP, supports `--blank` (`chrome://newtab`) and `--check` headless self-test, and reuses running sandbox instances via an authenticated Unix control socket.
+  - **Strictly Scoped Localhost OAuth Callback Passthrough**: Allows only `GET/HEAD/OPTIONS/POST http://localhost:<ephemeral_port>/(callback|oauth|auth/callback)` through the host bridge (blocking all proxy/guard ports, non-callback paths, RFC1918 LAN, and metadata `169.254.169.254`), enabling seamless OAuth login completion for both WSL2 and Windows `claude.exe` over `networkingMode=mirrored`.
+- **Windows Cross-Platform Browser Delegation & Anti-Edge-Leak**:
+  - Added `claude-guard browser [url] [--blank] [--cjk] [--local] [--check]` and `windows/bin/claude-browser.cmd`. Automatically delegates to the WSLg font-isolated Chrome when available (sharing a single clean browser profile/session between Windows and WSL2), or falls back to a Fail-Closed 13-point-gated local Chrome/Edge isolated profile routed through Guard proxy `127.0.0.1:18960`.
+  - Updated `windows/guard/launcher.py` (`_sanitize_env`) to prefer `claude-browser.cmd` via `BROWSER` when present, reducing accidental fallback to the host default browser.
+- **Packaging & Unit Tests**:
+  - Updated `install.sh` and `packaging/deb/build-deb.sh` to ship `gui_browser.py` and symlink `claude-browser`.
+  - Expanded cross-platform offline unit tests to **53 passing tests** (28 Linux/WSL2 + 25 Windows), covering URL/OAuth callback filtering, host bridge SSRF blocking, fontconfig generation, and Chrome preference hardening.
+
 ## [1.1.3] - 2026-12-26
 
 ### Fixed

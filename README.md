@@ -28,6 +28,7 @@
 > **开箱即用特性（v1.1.0+）**
 > * **免查端口、自动识别主流代理**：默认 `proxy.mode = "auto"`。若本机安装了 **v2rayN**，自动严格校验 `v2rayN`（端口 + TUN + 全局路由）；若使用 **Clash Verge Rev / Mihomo Party / Clash Nyanpasu / FlClash / Hiddify / NekoBox / Sing-box / Stashbox** 等其他代理，**自动读取配置文件与系统代理端口**，安装完即可直接运行。
 > * **时区与语言一键回车对齐**：启动时若检测到系统时区、系统语言或浏览器时区/语言与当前出口 IP 不一致，会给出明确对比提示——**按一下 `Enter` 或点击「确定」即可自动同步全部四项**（Windows 端保留中文输入法、无需注销）。
+> * **双端共享 0 中文字体隔离浏览器（`v1.1.4` 新增）**：新增 `claude-guard browser` / `claude-browser`（支持 `--blank`、`--cjk`、`--check`），通过 WSLg 在 `unshare --net` + `bubblewrap` 沙盒中运行真实交互式 Chrome（严格隐藏宿主机中文字体与国产厂商字体、锁死 `en-US` 与 WebRTC 防泄露、仅放行 DoH HTTPS 与本机 OAuth `/callback` 回调），彻底告别在宿主机 Edge/Chrome 登录 `claude.ai` 或 OAuth 授权时的浏览器指纹泄露。
 
 ### 一、Windows 10 / 11 原生安装（PowerShell / CMD）
 
@@ -114,8 +115,8 @@ sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/claude-guard.list" -o Dir::
 
 ```bash
 # 直接下载 GitHub Releases 中的 .deb 包安装
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.3_all.deb
-sudo apt-get install -y ./claude-guard_1.1.3_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.4_all.deb
+sudo apt-get install -y ./claude-guard_1.1.4_all.deb
 ```
 
 或从源码仓库安装（支持 `--enable-peer-cli` 开启沙箱内调用宿主 `codex`/`agy`、`--claude-bin <path>`、`--user <name>` 等参数）：
@@ -327,12 +328,12 @@ sudo claude-guard config set --system security.require_official_api true
 
 ```text
 claude-guard/
-├── VERSION                            # 单一版本号来源（当前 1.1.3）
+├── VERSION                            # 单一版本号来源（当前 1.1.4）
 ├── LICENSE / SECURITY.md / CHANGELOG.md / CONTRIBUTING.md
 ├── README.md / README.en.md           # 中英双语文档
 ├── assets/                            # 梗图与实机运行截图
 ├── .github/workflows/
-│   ├── ci.yml                         # Linux + Windows 双平台 CI（46 项单测、C# 编译、.deb & ZIP 构建）
+│   ├── ci.yml                         # Linux + Windows 双平台 CI（53 项单测、C# 编译、.deb & ZIP 构建）
 │   └── release.yml                    # Tag 自动发布 GitHub Release + SHA256SUMS + GPG 签名 GitHub Pages APT 源
 ├── packaging/
 │   ├── deb/build-deb.sh               # Debian/Ubuntu .deb 打包脚本

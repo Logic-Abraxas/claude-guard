@@ -620,5 +620,38 @@ class TestBrowserAndGate(unittest.TestCase):
         asyncio.run(run())
 
 
+
+
+class TestWindowsIsolatedBrowser(unittest.TestCase):
+    def test_normalize_browser_url_policy(self):
+        self.assertEqual(browser.normalize_browser_url(""), "https://claude.ai")
+        self.assertEqual(browser.normalize_browser_url("about:blank"), "about:blank")
+        self.assertEqual(browser.normalize_browser_url("chrome://newtab"), "chrome://newtab")
+        self.assertEqual(browser.normalize_browser_url("claude.ai"), "https://claude.ai")
+        self.assertEqual(
+            browser.normalize_browser_url("http://localhost:52345/callback?code=123"),
+            "http://localhost:52345/callback?code=123",
+        )
+        for bad in (
+            "file:///C:/Windows/win.ini",
+            "http://example.com",
+            "http://localhost:18960/callback",
+            "http://localhost:52345/other",
+        ):
+            with self.assertRaises(ValueError):
+                browser.normalize_browser_url(bad)
+
+    def test_ensure_clean_chrome_preferences(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            prof = Path(tmp) / "browser-profile"
+            pref = browser.ensure_clean_chrome_preferences(prof, "en-US")
+            data = json.loads(pref.read_text(encoding="utf-8"))
+            self.assertEqual(data["intl"]["accept_languages"], "en-US,en")
+            self.assertEqual(data["profile"]["default_content_setting_values"]["geolocation"], 2)
+            self.assertFalse(data["translate"]["enabled"])
+
+
 if __name__ == "__main__":
     unittest.main()
