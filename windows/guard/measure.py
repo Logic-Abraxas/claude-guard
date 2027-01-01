@@ -357,6 +357,7 @@ def run_measure_sync(fast: bool = False) -> dict[str, Any]:
 
     meta["exit_geo"] = exit_geo
     meta["dns_geo"] = dns_geo
+    meta["expected_country"] = expected_cc
     meta["v2rayn"] = v2rayn
     if isinstance(sys_region, list) and len(sys_region) == 2:
         meta["system_region"] = f"{sys_region[0]} / {sys_region[1]}"

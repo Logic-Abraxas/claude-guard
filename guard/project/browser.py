@@ -3,8 +3,11 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
+import tempfile
+import time
 from functools import partial
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -103,7 +106,61 @@ def analyze_webrtc(raw):
     }
 
 
-def cmd(zone, lang, url, offline=False, virtual_time_ms=None):
+def _unescape_mountinfo(raw):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _deleted_mount_targets(mountinfo_path="/proc/self/mountinfo"):
+    """Return mount points whose backing source dentry was unlinked on the host (`//deleted`).
+
+    Linux refuses nested `bwrap --ro-bind` against a mount point backed by a deleted
+    host inode (failing with ENOENT: 'Unable to mount source on destination').
+    """
+    deleted = set()
+    try:
+        text = Path(mountinfo_path).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return deleted
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        if _unescape_mountinfo(parts[3]).endswith("//deleted"):
+            deleted.add(_unescape_mountinfo(parts[4]))
+    return deleted
+
+
+def _bind_ro_file(src, dest, deleted_mounts, stage_dir):
+    real_src = os.path.realpath(str(src))
+    if stage_dir is not None and deleted_mounts and (str(src) in deleted_mounts or real_src in deleted_mounts):
+        staged = Path(stage_dir) / dest.lstrip("/")
+        staged.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if staged.exists() or staged.is_symlink():
+            staged.unlink()
+        shutil.copyfile(real_src, staged)
+        os.chmod(staged, 0o444)
+        return ["--ro-bind", str(staged), dest]
+    return ["--ro-bind", real_src, dest]
+
+
+def _log_browser_error(mode, rc, err_file):
+    try:
+        err_file.seek(0, os.SEEK_END)
+        size = err_file.tell()
+        err_file.seek(max(0, size - 512))
+        snippet = err_file.read(512).decode("utf-8", "ignore").strip().replace("\n", " | ")
+        if not snippet:
+            return
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open("/tmp/guard-asyncio.log", "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] browser({mode}) rc={rc}: {snippet}\n")
+    except OSError:
+        pass
+
+
+def cmd(zone, lang, url, offline=False, virtual_time_ms=None, stage_dir=None, deleted_mounts=None):
+    if deleted_mounts is None:
+        deleted_mounts = _deleted_mount_targets() if stage_dir is not None else set()
     a = ["/usr/bin/bwrap", "--unshare-all"]
     if not offline:
         a.append("--share-net")
@@ -122,7 +179,7 @@ def cmd(zone, lang, url, offline=False, virtual_time_ms=None):
         a += ["--tmpfs", "/usr/share/fonts"]
         for sub in latin_dirs:
             a += ["--ro-bind", sub, sub]
-        a += ["--dir", "/etc/fonts", "--ro-bind", str(fonts_conf), "/etc/fonts/fonts.conf", "--setenv", "FONTCONFIG_FILE", "/etc/fonts/fonts.conf"]
+        a += ["--dir", "/etc/fonts"] + _bind_ro_file(fonts_conf, "/etc/fonts/fonts.conf", deleted_mounts, stage_dir) + ["--setenv", "FONTCONFIG_FILE", "/etc/fonts/fonts.conf"]
         if font_cache.is_dir():
             a += ["--dir", "/opt/guard", "--ro-bind", str(font_cache), "/opt/guard/fontcache"]
     else:
@@ -130,11 +187,11 @@ def cmd(zone, lang, url, offline=False, virtual_time_ms=None):
             a += ["--ro-bind", os.path.realpath("/etc/fonts"), "/etc/fonts"]
     policy_file = _GUARD_DIR / "chrome-policy.json"
     if policy_file.is_file():
-        a += ["--dir", "/etc/opt/chrome/policies/managed", "--ro-bind", str(policy_file), "/etc/opt/chrome/policies/managed/guard.json"]
+        a += ["--dir", "/etc/opt/chrome/policies/managed"] + _bind_ro_file(policy_file, "/etc/opt/chrome/policies/managed/guard.json", deleted_mounts, stage_dir)
     for f in ("ssl/certs/ca-certificates.crt", "hosts", "resolv.conf", "passwd", "group", "ld.so.cache"):
         path = "/etc/" + f
         if os.path.exists(path):
-            a += ["--ro-bind", os.path.realpath(path), path]
+            a += _bind_ro_file(path, path, deleted_mounts, stage_dir)
     chrome_args = [
         "/opt/google/chrome/chrome", "--headless", "--disable-gpu", "--disable-software-rasterizer",
         "--no-first-run", "--no-default-browser-check", "--disable-dev-shm-usage",
@@ -153,7 +210,15 @@ def cmd(zone, lang, url, offline=False, virtual_time_ms=None):
 
 
 def measure(zone, lang):
-    result = subprocess.run(cmd(zone, lang, PROBE, True), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
+    deleted_mounts = _deleted_mount_targets()
+    if deleted_mounts:
+        with tempfile.TemporaryDirectory(prefix="claude-browser-ro-") as stage_dir:
+            result = subprocess.run(
+                cmd(zone, lang, PROBE, True, stage_dir=stage_dir, deleted_mounts=deleted_mounts),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True,
+            )
+    else:
+        result = subprocess.run(cmd(zone, lang, PROBE, True), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
     match = re.search(rb"<body>(\[.*?\])</body>", result.stdout)
     if not match:
         raise ValueError("browser locale unavailable")
@@ -186,6 +251,8 @@ def _d_state_chrome_count(proc_root="/proc"):
 
 async def serve(reader, writer, sem):
     proc = None
+    stage_ctx = None
+    err_file = None
     try:
         url = (await asyncio.wait_for(reader.readline(), 2)).decode().strip()
         mode = url if url in ("--locale", "--webrtc", "--probe") else "url"
@@ -198,9 +265,28 @@ async def serve(reader, writer, sem):
             target_url = PROBE if mode == "--locale" else (WEBRTC_PROBE if mode in ("--webrtc", "--probe") else url)
             vtime = 600 if mode in ("--webrtc", "--probe") else None
             offline = mode == "--locale"
+            deleted_mounts = _deleted_mount_targets()
+            stage_dir = None
+            if deleted_mounts:
+                stage_ctx = tempfile.TemporaryDirectory(prefix="claude-browser-ro-")
+                stage_dir = stage_ctx.name
+            try:
+                err_file = tempfile.TemporaryFile()
+            except OSError:
+                err_file = None
             proc = await asyncio.create_subprocess_exec(
-                *cmd(os.environ["SESSION_BROWSER_TZ"], os.environ["SESSION_BROWSER_LANG"], target_url, offline=offline, virtual_time_ms=vtime),
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                *cmd(
+                    os.environ["SESSION_BROWSER_TZ"],
+                    os.environ["SESSION_BROWSER_LANG"],
+                    target_url,
+                    offline=offline,
+                    virtual_time_ms=vtime,
+                    stage_dir=stage_dir,
+                    deleted_mounts=deleted_mounts,
+                ),
+                stdout=subprocess.PIPE,
+                stderr=err_file if err_file is not None else subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
                 start_new_session=True,
             )
 
@@ -210,7 +296,10 @@ async def serve(reader, writer, sem):
                     output.extend(chunk)
                     if len(output) > 2 * 1024 * 1024:
                         raise ValueError("page too large")
-                if await proc.wait() != 0 or not output:
+                rc = await proc.wait()
+                if rc != 0 or not output:
+                    if err_file is not None:
+                        _log_browser_error(mode, rc, err_file)
                     raise ValueError("browser failed")
                 return output
 
@@ -252,6 +341,16 @@ async def serve(reader, writer, sem):
             try:
                 await asyncio.wait_for(proc.wait(), 3)
             except (asyncio.TimeoutError, OSError):
+                pass
+        if err_file is not None:
+            try:
+                err_file.close()
+            except OSError:
+                pass
+        if stage_ctx is not None:
+            try:
+                stage_ctx.cleanup()
+            except OSError:
                 pass
         try:
             await writer.drain()

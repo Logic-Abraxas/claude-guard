@@ -115,8 +115,8 @@ sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/claude-guard.list" -o Dir::
 
 ```bash
 # 直接下载 GitHub Releases 中的 .deb 包安装
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.4_all.deb
-sudo apt-get install -y ./claude-guard_1.1.4_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.5_all.deb
+sudo apt-get install -y ./claude-guard_1.1.5_all.deb
 ```
 
 或从源码仓库安装（支持 `--enable-peer-cli` 开启沙箱内调用宿主 `codex`/`agy`、`--claude-bin <path>`、`--user <name>` 等参数）：
@@ -328,12 +328,12 @@ sudo claude-guard config set --system security.require_official_api true
 
 ```text
 claude-guard/
-├── VERSION                            # 单一版本号来源（当前 1.1.4）
+├── VERSION                            # 单一版本号来源（当前 1.1.5）
 ├── LICENSE / SECURITY.md / CHANGELOG.md / CONTRIBUTING.md
 ├── README.md / README.en.md           # 中英双语文档
 ├── assets/                            # 梗图与实机运行截图
 ├── .github/workflows/
-│   ├── ci.yml                         # Linux + Windows 双平台 CI（53 项单测、C# 编译、.deb & ZIP 构建）
+│   ├── ci.yml                         # Linux + Windows 双平台 CI（58 项单测、C# 编译、.deb & ZIP 构建）
 │   └── release.yml                    # Tag 自动发布 GitHub Release + SHA256SUMS + GPG 签名 GitHub Pages APT 源
 ├── packaging/
 │   ├── deb/build-deb.sh               # Debian/Ubuntu .deb 打包脚本
@@ -359,7 +359,7 @@ claude-guard/
 * **Q4：`v2rayN` 界面明明开启了 TUN 模式，但第 13 项仍报 `Windows TUN 网卡(singbox_tun)未连接`**
   * 旧版 `v2rayN` 固定 TUN IPv4 为 `172.18.0.1/30`，常与 Windows Hyper-V `Default Switch` 随机网段撞车导致 `sing-box` 静默退出。推荐升级至 **`v2rayN >= 7.24`**，在 **设置 → 参数设置 → TUN 模式设置** 中将 **IPv4 地址** 改为 `10.1.0.1/30`（保持 `EnableLegacyProtect` 开启）；临时解法可在管理员 PowerShell 执行 `net stop hns && net start hns` 后重开 TUN。
 * **Q5：长时间断网或高负载下是否会反复拉起 Chrome 或残留孤儿浏览器进程？**
-  * 不会。`v1.1.1+` / `v1.1.3` 已在双端内置连续失败指数退避（`15s → 30s → 60s → 120s → 240s → 300s`，显式 `check`/`submit` 保持实时，安全拦截 100% 不降级）、`ipinfo.io` + `ipwho.is` 双源 IP 归属容灾与无硬违例瞬态抖动自动复核自愈：WSL2 侧具备 `D` 状态 Chrome `>= 3` 熔断、进程组清理与热升级不破坏运行中 `fontcache` 挂载（如宿主机仍偶发 `hv_netvsc` `order:8` 内存碎片分配失败，可按需部署 [`system/wsl-mem-guard/`](system/wsl-mem-guard/README.md)）；Windows 侧具备 `Job Object` + `taskkill /T /F` 全进程树强杀、浏览器 `25s` 总预算与超时立即熔断，杜绝孤儿 Chrome 与临时目录残留。
+  * 不会。`v1.1.1+` / `v1.1.5` 已在双端内置连续失败指数退避（`15s → 30s → 60s → 120s → 240s → 300s`，显式 `check`/`submit` 保持实时，安全拦截 100% 不降级）、`ipinfo.io` + `ipwho.is` 双源 IP 归属容灾与无硬违例瞬态抖动自动复核自愈：WSL2 侧具备 `D` 状态 Chrome `>= 3` 熔断、进程组清理、热升级不破坏运行中 `fontcache` 挂载，以及会话级 `/etc/ld.so.cache` 等单文件快照 + 嵌套 `bwrap` `//deleted` 挂载自动转存防失效（彻底避免后台 `unattended-upgrade` / `ldconfig` / `apt` 替换文件导致长会话浏览器探针 `#5/#10/#11` 报错；如宿主机仍偶发 `hv_netvsc` `order:8` 内存碎片分配失败，可按需部署 [`system/wsl-mem-guard/`](system/wsl-mem-guard/README.md)）；Windows 侧具备 `Job Object` + `taskkill /T /F` 全进程树强杀、浏览器 `25s` 总预算与超时立即熔断，杜绝孤儿 Chrome 与临时目录残留。
 
 ---
 

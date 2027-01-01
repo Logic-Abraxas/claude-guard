@@ -12,7 +12,10 @@ import tempfile
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
-sys.path.insert(0, "/usr/local/lib/claude-dns-guard/project")
+_THIS_DIR = str(Path(__file__).resolve().parent)
+for _p in (_THIS_DIR, "/usr/local/lib/claude-dns-guard/project"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from bridge import bridge
 import config
 import panel
@@ -104,9 +107,29 @@ def handle_self_update():
     return 0
 
 
-cli = _resolve_real_cli()
+cli = None
 state = HOME / ".local/share/claude-project-homes"
 info = sys.argv[2:] in (["--version"], ["-v"], ["--help"], ["-h"])
+
+
+def _snapshot_ro_file(src, snap_dir, rel_dest):
+    """Copy a volatile host file into the per-session temp snapshot dir before bind-mounting.
+
+    Prevents host atomic replacements (e.g. ldconfig replacing /etc/ld.so.cache,
+    update-ca-certificates replacing ca-certificates.crt, tzdata or dpkg upgrades)
+    from turning outer sandbox bind mounts into `//deleted`, which breaks nested
+    bubblewrap (`browser.py`) with ENOENT (`Unable to mount source on destination`).
+    """
+    real_src = Path(os.path.realpath(str(src)))
+    if snap_dir is None:
+        return str(real_src)
+    dst = Path(snap_dir) / rel_dest.lstrip("/")
+    dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    shutil.copyfile(real_src, dst)
+    os.chmod(dst, 0o444)
+    return str(dst)
 def validate_project():
     allowed = False
     if cwd == HOME or cwd in (Path('/srv'), Path('/var/www')):
@@ -203,10 +226,11 @@ def _select_sandbox_home(cfg=None):
     return resolved
 
 
-def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared_tmp=None):
+def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared_tmp=None, snap_dir=None, cli_path=None):
     # Share PID namespace across Claude sessions (so peer messaging, /agents, and live
     # session discovery work without PID collisions), while keeping net/mount/user/ipc/uts/cgroup
     # namespaces and capabilities/seccomp isolated.
+    real_cli = cli_path if cli_path is not None else (cli or _resolve_real_cli())
     opt = ["--unshare-user","--unshare-ipc","--unshare-uts","--unshare-cgroup",
            "--uid","1000","--gid","1000","--cap-drop","ALL",
            "--new-session","--die-with-parent","--proc","/proc","--dev","/dev",
@@ -219,20 +243,24 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
             opt.extend(["--ro-bind",path,path])
         if os.path.islink("/"+p):
             opt.extend(["--symlink","usr/"+p,"/"+p])
-    for p in ("ssl/certs/ca-certificates.crt","localtime","os-release","ld.so.cache"):
+    for p in ("ssl/certs/ca-certificates.crt","os-release","ld.so.cache"):
         if Path("/etc",p).is_file():
-            opt.extend(["--ro-bind",os.path.realpath("/etc/"+p),"/etc/"+p])
+            opt.extend(["--ro-bind",_snapshot_ro_file(Path("/etc",p),snap_dir,"etc/"+p),"/etc/"+p])
+    if not region and Path("/etc/localtime").is_file():
+        opt.extend(["--ro-bind",_snapshot_ro_file(Path("/etc/localtime"),snap_dir,"etc/localtime"),"/etc/localtime"])
     for p in ("hosts","passwd","group"):
-        opt.extend(["--ro-bind",str(BASE/"project"/p),"/etc/"+p])
+        opt.extend(["--ro-bind",_snapshot_ro_file(BASE/"project"/p,snap_dir,"etc/"+p),"/etc/"+p])
     for p in ("resolv.conf","nsswitch.conf"):
-        opt.extend(["--ro-bind",str(BASE/p),"/etc/"+p])
+        opt.extend(["--ro-bind",_snapshot_ro_file(BASE/p,snap_dir,"etc/"+p),"/etc/"+p])
     for p in ("bridge.py","inner.py","browser.py","gate.py","gate-client","measure.py"):
         opt.extend(["--ro-bind",str(BASE/"project"/p),"/opt/guard/"+p])
-    for p in ("fonts.conf","fontcache","chrome-policy.json"):
-        if (BASE/"project"/p).exists():
-            opt.extend(["--ro-bind",str(BASE/"project"/p),"/opt/guard/"+p])
+    for p in ("fonts.conf","chrome-policy.json"):
+        if (BASE/"project"/p).is_file():
+            opt.extend(["--ro-bind",_snapshot_ro_file(BASE/"project"/p,snap_dir,"opt/guard/"+p),"/opt/guard/"+p])
+    if (BASE/"project/fontcache").exists():
+        opt.extend(["--ro-bind",str(BASE/"project/fontcache"),"/opt/guard/fontcache"])
     opt.extend(["--ro-bind",str(BASE/"resolver.py"),"/opt/guard/resolver.py",
-                "--ro-bind",str(cli),"/opt/claude/claude","--ro-bind",sock,"/run/claude-bridge"])
+                "--ro-bind",str(real_cli),"/opt/claude/claude","--ro-bind",sock,"/run/claude-bridge"])
     if Path("/opt/google/chrome/chrome").is_file():
         opt.extend(["--ro-bind","/opt/google/chrome","/opt/google/chrome","--ro-bind",str(BASE/"project/claude-browser"),"/opt/claude/claude-browser"])
     if peer_on and (BASE/"project/peer-cli").is_file():
@@ -258,7 +286,7 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
                    SESSION_BROWSER_TZ=browser_cfg[0],SESSION_BROWSER_LANG=browser_cfg[1])
         if system[1]=="POSIX": env["LANG"]="C.UTF-8"
         env["LC_ALL"]=env["LANG"]
-        opt.extend(["--ro-bind",str(Path("/usr/share/zoneinfo")/system[0]),"/etc/localtime"])
+        opt.extend(["--ro-bind",_snapshot_ro_file(Path("/usr/share/zoneinfo")/system[0],snap_dir,"etc/localtime"),"/etc/localtime"])
         if locales:
             opt.extend(["--ro-bind",str(locales),"/opt/session-locales"])
             env["LOCPATH"]="/opt/session-locales"
@@ -278,7 +306,9 @@ def args(sock, private_home, cmd, region, peer_on=False, bridge_token="", shared
             "--chdir","/workspace" if info else str(cwd),"--","/usr/bin/python3","-I","/opt/guard/inner.py",*cmd]
 
 async def main():
+    global cli
     relock_npm_shim()
+    cli = _resolve_real_cli()
     cfg = config.load_config()
     command=sys.argv[1:]
     if cfg["security"].get("block_bare_flag", True) and "--bare" in command[1:]:
@@ -376,7 +406,8 @@ async def main():
                     system=panel.valid(default)
                     bc=panel.valid(selected.get("browser",(default[0],"en-US" if default[1] in ("C","POSIX") else default[1])))
                     region=(system,bc,panel.locale_dir(root/"locales",system[1]))
-            environment, argv=args(sock,private_home,command,region,peer_on=peer_on,bridge_token=bridge_token,shared_tmp=shared_tmp)
+            snap_dir=Path(temp)/"snap"
+            environment, argv=args(sock,private_home,command,region,peer_on=peer_on,bridge_token=bridge_token,shared_tmp=shared_tmp,snap_dir=snap_dir,cli_path=cli)
             proc=await asyncio.create_subprocess_exec(*argv, env=environment)
             return await proc.wait()
 if __name__ == "__main__":

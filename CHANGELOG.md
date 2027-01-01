@@ -3,6 +3,18 @@
 All notable changes to **Claude Guard** are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.1.5] - 2027-01-01
+
+### Fixed
+- **WSL2 / Linux Long-Session Nested `bwrap` `//deleted` Bind-Mount Immunity (`#5/#10/#11` False-Block Fix)**:
+  - Fixed a subtle Linux kernel nested `bubblewrap` failure where background host atomic file replacements — such as `unattended-upgrade` / `apt` running `ldconfig` (replacing `/etc/ld.so.cache`), `update-ca-certificates`, `tzdata`, or live `claude-guard` `.deb` upgrades — turned single-file `--ro-bind` mounts in already-running Claude sessions into `//deleted` mounts. When the 10-minute full-check TTL expired, nested `bwrap` in `guard/project/browser.py` failed in ~2 ms with `ENOENT` (`Unable to mount source on destination`), tripping checks `#5`, `#10`, and `#11` (`10/13`) with no way to self-heal in-session.
+  - **Layer 1 (`guard/project/outer.py`)**: Snapshots volatile single-file host `/etc` & `/opt/guard` files (`ld.so.cache`, `ssl/certs/ca-certificates.crt`, `os-release`, `localtime`, `hosts`, `passwd`, `group`, `resolv.conf`, `nsswitch.conf`, `fonts.conf`, `chrome-policy.json`) into the per-session private temp directory (`mode 0444`) before `--ro-bind`ing them into the outer sandbox, eliminating `//deleted` mount points completely and removing the duplicate `/etc/localtime` mount.
+  - **Layer 2 (`guard/project/browser.py`)**: Inspects `/proc/self/mountinfo` for any `//deleted` mount targets and automatically stages clean temporary copies before invoking nested `bwrap` (zero extra I/O on the normal path), plus logs bounded tail `stderr` snippets to `/tmp/guard-asyncio.log` (`claude-guard logs`) on probe failures instead of discarding them to `DEVNULL`.
+- **Windows & Cross-Platform Parity**:
+  - Updated `windows/guard/measure.py` to emit `meta["expected_country"]` matching Linux `measure.py`, ensuring `is_transient_probe_failure()` respects non-`US` `expected_country` configurations on Windows.
+  - Synchronized Windows `guard_version()` fallback and `install.ps1` version metadata with `VERSION` (`1.1.5`).
+  - Expanded cross-platform offline & real-kernel nested-`bwrap` unit tests to **58 passing tests** (32 Linux/WSL2 + 26 Windows).
+
 ## [1.1.4] - 2026-12-28
 
 ### Added

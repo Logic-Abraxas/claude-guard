@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "windows"))
 sys.path.insert(0, str(REPO_ROOT / "guard/project"))
 
+from guard import config as win_config
 from guard import gate as win_gate
 
 
@@ -32,6 +34,7 @@ def _load_module(name: str, path: Path):
 linux_config = _load_module("linux_config", REPO_ROOT / "guard/project/config.py")
 linux_gate = _load_module("linux_gate", REPO_ROOT / "guard/project/gate.py")
 linux_browser = _load_module("linux_browser", REPO_ROOT / "guard/project/browser.py")
+linux_outer = _load_module("linux_outer", REPO_ROOT / "guard/project/outer.py")
 linux_routing = _load_module("linux_routing", REPO_ROOT / "guard/project/routing.py")
 linux_panel = _load_module("linux_panel", REPO_ROOT / "guard/project/panel.py")
 linux_bridge = _load_module("linux_bridge", REPO_ROOT / "guard/project/bridge.py")
@@ -47,6 +50,7 @@ class TestCrossPlatformParity(unittest.TestCase):
     def test_version_file_matches_linux_config(self):
         expected = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(linux_config.guard_version(), expected)
+        self.assertEqual(win_config.guard_version(), expected)
 
     def test_gate_summary_and_status_line(self):
         all_ok = [""] * len(linux_gate.NAMES)
@@ -802,6 +806,191 @@ class TestGuiBrowser(unittest.TestCase):
                     await asyncio.gather(b_srv.wait_closed(), cb_srv.wait_closed())
 
         asyncio.run(run())
+
+
+class TestNestedBwrapDeletedMountHardening(unittest.TestCase):
+    def test_outer_snapshots_volatile_ro_files_into_session_temp(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            snap_dir = root / "snap"
+            fake_base = root / "base"
+            (fake_base / "project").mkdir(parents=True)
+            for rel in (
+                "resolv.conf",
+                "nsswitch.conf",
+                "resolver.py",
+                "project/hosts",
+                "project/passwd",
+                "project/group",
+                "project/bridge.py",
+                "project/inner.py",
+                "project/browser.py",
+                "project/gate.py",
+                "project/gate-client",
+                "project/measure.py",
+                "project/fonts.conf",
+                "project/chrome-policy.json",
+                "project/managed.json",
+                "project/network",
+            ):
+                (fake_base / rel).write_text("stub\n", encoding="utf-8")
+            (fake_base / "project/fontcache").mkdir()
+            fake_cli = root / "claude.exe"
+            fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_home = root / "home"
+            fake_home.mkdir()
+            fake_sock = str(root / "bridge")
+
+            with mock.patch.object(linux_outer, "BASE", fake_base), \
+                 mock.patch.object(linux_outer, "info", True):
+                _env, argv = linux_outer.args(
+                    fake_sock,
+                    fake_home,
+                    ["/opt/claude/claude", "--version"],
+                    region=None,
+                    snap_dir=snap_dir,
+                    cli_path=fake_cli,
+                )
+
+            ro_binds = {}
+            i = 0
+            while i < len(argv):
+                if argv[i] == "--ro-bind" and i + 2 < len(argv):
+                    ro_binds[argv[i + 2]] = argv[i + 1]
+                    i += 3
+                else:
+                    i += 1
+
+            for target in (
+                "/etc/hosts",
+                "/etc/passwd",
+                "/etc/group",
+                "/etc/resolv.conf",
+                "/etc/nsswitch.conf",
+                "/opt/guard/fonts.conf",
+                "/opt/guard/chrome-policy.json",
+            ):
+                self.assertIn(target, ro_binds)
+                self.assertTrue(
+                    Path(ro_binds[target]).is_relative_to(snap_dir),
+                    msg=f"{target} should bind from session snap_dir, got {ro_binds[target]}",
+                )
+            if Path("/etc/ld.so.cache").is_file():
+                self.assertTrue(Path(ro_binds["/etc/ld.so.cache"]).is_relative_to(snap_dir))
+                self.assertEqual(
+                    Path(ro_binds["/etc/ld.so.cache"]).read_bytes(),
+                    Path("/etc/ld.so.cache").read_bytes(),
+                )
+
+    def test_deleted_mount_targets_parses_mountinfo_and_unescapes(self):
+        sample = (
+            "1106 1078 8:48 /usr/share/zoneinfo/America/New_York /etc/localtime ro,nosuid - ext4 /dev/sdd rw\n"
+            "1108 1078 8:48 /etc/ld.so.cache//deleted /etc/ld.so.cache ro,nosuid - ext4 /dev/sdd rw\n"
+            "1109 1078 8:48 /tmp/my\\040file//deleted /etc/my\\040file ro,nosuid - ext4 /dev/sdd rw\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            mi = Path(td) / "mountinfo"
+            mi.write_text(sample, encoding="utf-8")
+            deleted = linux_browser._deleted_mount_targets(str(mi))
+        self.assertEqual(deleted, {"/etc/ld.so.cache", "/etc/my file"})
+
+    def test_browser_cmd_stages_only_deleted_bind_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            stage_dir = Path(td) / "stage"
+            if not Path("/etc/ld.so.cache").is_file():
+                self.skipTest("/etc/ld.so.cache not present")
+            def find_ro_src(argv, dest):
+                for i in range(len(argv) - 2):
+                    if argv[i] == "--ro-bind" and argv[i + 2] == dest:
+                        return argv[i + 1]
+                return None
+
+            argv_clean = linux_browser.cmd(
+                "America/New_York", "en-US", "https://example.com",
+                stage_dir=stage_dir, deleted_mounts=set(),
+            )
+            self.assertEqual(find_ro_src(argv_clean, "/etc/ld.so.cache"), os.path.realpath("/etc/ld.so.cache"))
+
+            argv_staged = linux_browser.cmd(
+                "America/New_York", "en-US", "https://example.com",
+                stage_dir=stage_dir, deleted_mounts={"/etc/ld.so.cache"},
+            )
+            bound_src = find_ro_src(argv_staged, "/etc/ld.so.cache")
+            self.assertIsNotNone(bound_src)
+            self.assertTrue(Path(bound_src).is_relative_to(stage_dir))
+            self.assertEqual(Path(bound_src).read_bytes(), Path("/etc/ld.so.cache").read_bytes())
+
+    def test_nested_bwrap_survives_host_atomic_replace_of_ld_so_cache(self):
+        """Real kernel test: verify both Layer 1 (snapshot) and Layer 2 (stage on //deleted)."""
+        if not Path("/usr/bin/bwrap").is_file() or not Path("/usr/bin/python3").is_file():
+            self.skipTest("bwrap or /usr/bin/python3 not installed")
+        probe = subprocess.run(
+            ["/usr/bin/bwrap", "--unshare-user", "--ro-bind", "/", "/", "--", "/bin/true"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode != 0:
+            self.skipTest("unprivileged user namespaces unavailable in this test runner")
+
+        with tempfile.TemporaryDirectory(prefix="bwrap-del-test-") as td:
+            d = Path(td)
+            src = d / "ld.so.cache.fake"
+            src.write_bytes(b"cache-v1")
+            ready = d / "ready"
+            go = d / "go"
+
+            inner_code = f"""
+import os, sys, tempfile, subprocess, time
+from pathlib import Path
+sys.path.insert(0, {str(REPO_ROOT / 'guard/project')!r})
+import browser
+Path({str(ready)!r}).write_text("1")
+while not Path({str(go)!r}).exists():
+    time.sleep(0.02)
+deleted = browser._deleted_mount_targets()
+assert "/etc/ld.so.cache" in deleted, f"expected //deleted mount, got {{deleted}}"
+with tempfile.TemporaryDirectory(prefix="stage-") as st:
+    bind_args = browser._bind_ro_file("/etc/ld.so.cache", "/etc/ld.so.cache", deleted, st)
+    r = subprocess.run([
+        "/usr/bin/bwrap", "--unshare-all", "--share-net", "--new-session",
+        "--ro-bind", "/usr", "/usr",
+        "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
+        "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc", "--dir", "/etc",
+        *bind_args,
+        "--", "/bin/cat", "/etc/ld.so.cache",
+    ], capture_output=True)
+    assert r.returncode == 0, f"nested bwrap failed: {{r.stderr!r}}"
+    assert r.stdout == b"cache-v1", f"unexpected content: {{r.stdout!r}}"
+print("STAGED_OK")
+"""
+            p = subprocess.Popen(
+                [
+                    "/usr/bin/bwrap",
+                    "--unshare-user", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
+                    "--uid", str(os.getuid()), "--gid", str(os.getgid()), "--cap-drop", "ALL",
+                    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/etc",
+                    "--ro-bind", "/usr", "/usr",
+                    "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
+                    "--ro-bind", str(REPO_ROOT / "guard/project"), str(REPO_ROOT / "guard/project"),
+                    "--bind", str(d), str(d),
+                    "--ro-bind", str(src), "/etc/ld.so.cache",
+                    "--", "/usr/bin/python3", "-I", "-c", inner_code,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(100):
+                if ready.exists():
+                    break
+                time.sleep(0.05)
+            # Atomically replace the host file (simulating ldconfig / unattended-upgrade)
+            new_src = d / "ld.so.cache.fake~"
+            new_src.write_bytes(b"cache-v2")
+            os.replace(new_src, src)
+            go.write_text("1")
+            out, err = p.communicate(timeout=15)
+            self.assertEqual(p.returncode, 0, msg=f"stdout={out!r} stderr={err!r}")
+            self.assertIn("STAGED_OK", out)
 
 
 if __name__ == "__main__":

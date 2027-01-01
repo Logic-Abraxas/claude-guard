@@ -77,7 +77,7 @@ def guard_version() -> str:
                     return v
             except OSError:
                 continue
-    return "1.1.4"
+    return "1.1.5"
 
 
 def _strip_inline_comment(raw: str) -> str:

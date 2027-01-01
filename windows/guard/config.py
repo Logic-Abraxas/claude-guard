@@ -360,7 +360,7 @@ def guard_version() -> str:
                     return v
             except OSError:
                 continue
-    return "1.0.0"
+    return "1.1.5"
 
 
 def format_toml_value(val: Any) -> str:

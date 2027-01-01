@@ -652,6 +652,31 @@ class TestWindowsIsolatedBrowser(unittest.TestCase):
             self.assertEqual(data["profile"]["default_content_setting_values"]["geolocation"], 2)
             self.assertFalse(data["translate"]["enabled"])
 
+    def test_windows_measure_emits_expected_country_in_meta(self):
+        from unittest import mock
+        from guard import measure as win_measure
+
+        custom_cfg = config._deep_merge(config.DEFAULT_CONFIG, {"region": {"expected_country": "GB"}})
+        fake_probe = {"ok": True, "results": {k: {"blocked": True} for k in (
+            "direct_tcp_443", "dns_1111_udp53", "dns_1111_tcp53", "dns_1111_tcp853",
+            "dns_223_udp53", "dns_114_udp53", "metadata_tcp_80", "lan_rfc1918_tcp",
+            "udp_ntp_123", "udp_stun_cf_3478", "udp_stun_google_19302", "ipv6_tcp_443", "ipv6_udp_53",
+        )}}
+        with mock.patch.object(win_measure, "load_config", return_value=custom_cfg), \
+             mock.patch.object(win_measure.firewall, "verify_firewall", return_value={"ok": True, "claude": {"ipv6_block": True}}), \
+             mock.patch.object(win_measure.firewall, "run_empirical_probe", return_value=fake_probe), \
+             mock.patch.object(win_measure, "_host_snapshot", return_value={"system": ["Europe/London", "en-GB"], "target": ["Europe/London", "en-GB"], "trace": ["1.2.3.4", "GB"], "exit_geo": {"ip": "1.2.3.4", "cc": "GB"}, "v2rayn": {"ok": True}}), \
+             mock.patch.object(win_measure, "_terminal_trace", return_value=(("1.2.3.4", "GB"), 0.5)), \
+             mock.patch.object(win_measure, "_dns_and_egress", return_value=(True, {"ip": "5.6.7.8", "cc": "GB"})), \
+             mock.patch.object(win_measure, "_run_outage_check_sync", return_value=True), \
+             mock.patch.object(win_measure, "_proxy_denies", return_value=True), \
+             mock.patch.object(win_measure, "_managed_settings_intact", return_value=True), \
+             mock.patch.object(win_measure, "_official_api_clean", return_value=True), \
+             mock.patch.object(win_measure, "_dead_proxy_curl_fails", return_value=True):
+            payload = win_measure.run_measure_sync(fast=True)
+        self.assertEqual(payload["meta"].get("expected_country"), "GB")
+        self.assertEqual(payload["items"], [""] * len(gate.NAMES))
+
 
 if __name__ == "__main__":
     unittest.main()

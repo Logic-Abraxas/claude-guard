@@ -26,7 +26,7 @@ A cross-platform **fail-closed network isolation, zero-config multi-proxy auto-d
 > * **Zero-Config Multi-Proxy Discovery (`proxy.mode = "auto"`)**: Enforces strict `v2rayN` (TUN + Global) automatically when `v2rayN` is installed, and seamlessly auto-discovers **Clash Verge Rev, Mihomo Party, Clash Nyanpasu, FlClash, Hiddify, NekoBox/NekoRay, Sing-box, Stashbox**, and Windows System Proxy ports otherwise — no manual port lookup needed.
 > * **One-Click / Press-Enter Region Alignment**: Whenever system timezone, system language, or browser timezone/language mismatches the exit IP, press **Enter** (or click **OK**) to automatically align all four settings (preserving Windows IME without logout).
 > * **Fail-Closed Font-Isolated Interactive Browser (`v1.1.4`)**: Added `claude-guard browser` / `claude-browser` (`--blank`, `--cjk`, `--check`, `--local`) launching real interactive Chrome via WSLg inside `unshare --net` + `bubblewrap` with zero Windows/Chinese vendor fonts, locked `en-US` locale & enterprise WebRTC/geolocation policies, DoH-only HTTPS tunneling, and strictly scoped `localhost` OAuth `/callback` passthrough shared by both Windows and WSL2 CLIs.
-> * **Anti-Avalanche, Self-Healing & Orphan-Free Hardening (`v1.1.3+`)**: Multi-provider IP geo failover (`ipinfo.io` + `ipwho.is`) with 6h cache, zero-downgrade transient probe self-healing retry (preventing single proxy blips from aborting concurrent subagents), exponential failure backoff (`15s → 30s → 60s → 120s → 240s → 300s`), WSL2 `D`-state Chrome circuit-breaker + safe live-upgrade `fontcache` preservation, and Windows `Job Object` + `taskkill /T /F` full process-tree cleanup with a `25s` browser timeout budget.
+> * **Anti-Avalanche, Self-Healing & Long-Session Hardening (`v1.1.5`)**: Multi-provider IP geo failover (`ipinfo.io` + `ipwho.is`) with 6h cache, zero-downgrade transient probe self-healing retry (preventing single proxy blips from aborting concurrent subagents), exponential failure backoff (`15s → 30s → 60s → 120s → 240s → 300s`), WSL2 `D`-state Chrome circuit-breaker + live-upgrade `fontcache` preservation + session-scoped `/etc` snapshots & nested-`bwrap` `//deleted` bind-mount immunity (survives background `unattended-upgrade`/`ldconfig` & live `.deb` upgrades without tripping `#5/#10/#11`), and Windows `Job Object` + `taskkill /T /F` full process-tree cleanup with a `25s` browser timeout budget.
 
 ### 1. Windows 10 / 11 Native (Administrator PowerShell)
 
@@ -77,8 +77,8 @@ sudo apt-get -o Dir::Etc::sourcelist="sources.list.d/claude-guard.list" -o Dir::
 
 ```bash
 # Direct .deb from GitHub Releases
-curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.4_all.deb
-sudo apt-get install -y ./claude-guard_1.1.4_all.deb
+curl -fsSLO https://github.com/Logic-Abraxas/claude-guard/releases/latest/download/claude-guard_1.1.5_all.deb
+sudo apt-get install -y ./claude-guard_1.1.5_all.deb
 
 # Or from source
 git clone https://github.com/Logic-Abraxas/claude-guard.git

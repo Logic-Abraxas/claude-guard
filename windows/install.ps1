@@ -158,7 +158,7 @@ $verFile = Join-Path $RepoWinDir "VERSION"
 if (-not (Test-Path -LiteralPath $verFile)) {
     $verFile = Join-Path (Split-Path -Parent $RepoWinDir) "VERSION"
 }
-$guardVersion = "1.0.0"
+$guardVersion = "1.1.5"
 if (Test-Path -LiteralPath $verFile) {
     $guardVersion = (Get-Content -LiteralPath $verFile -Raw).Trim()
     Copy-Item -LiteralPath $verFile -Destination (Join-Path $InstallBase "VERSION") -Force
