@@ -950,17 +950,30 @@ deleted = browser._deleted_mount_targets()
 assert "/etc/ld.so.cache" in deleted, f"expected //deleted mount, got {{deleted}}"
 with tempfile.TemporaryDirectory(prefix="stage-") as st:
     bind_args = browser._bind_ro_file("/etc/ld.so.cache", "/etc/ld.so.cache", deleted, st)
-    r = subprocess.run([
+    assert len(bind_args) == 3 and bind_args[0] == "--ro-bind" and bind_args[2] == "/etc/ld.so.cache"
+    assert Path(bind_args[1]).read_bytes() == b"cache-v1"
+    probe_nested = subprocess.run([
         "/usr/bin/bwrap", "--unshare-all", "--share-net", "--new-session",
         "--ro-bind", "/usr", "/usr",
         "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
         "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc", "--dir", "/etc",
-        *bind_args,
-        "--", "/bin/cat", "/etc/ld.so.cache",
+        "--", "/bin/true",
     ], capture_output=True)
-    assert r.returncode == 0, f"nested bwrap failed: {{r.stderr!r}}"
-    assert r.stdout == b"cache-v1", f"unexpected content: {{r.stdout!r}}"
-print("STAGED_OK")
+    if probe_nested.returncode != 0:
+        # Ubuntu 24.04 AppArmor runners allow outer bwrap but block nested userns.
+        print("STAGED_OUTER_OK")
+    else:
+        r = subprocess.run([
+            "/usr/bin/bwrap", "--unshare-all", "--share-net", "--new-session",
+            "--ro-bind", "/usr", "/usr",
+            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
+            "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc", "--dir", "/etc",
+            *bind_args,
+            "--", "/bin/cat", "/etc/ld.so.cache",
+        ], capture_output=True)
+        assert r.returncode == 0, f"nested bwrap failed: {{r.stderr!r}}"
+        assert r.stdout == b"cache-v1", f"unexpected content: {{r.stdout!r}}"
+        print("STAGED_NESTED_OK")
 """
             p = subprocess.Popen(
                 [
@@ -990,7 +1003,7 @@ print("STAGED_OK")
             go.write_text("1")
             out, err = p.communicate(timeout=15)
             self.assertEqual(p.returncode, 0, msg=f"stdout={out!r} stderr={err!r}")
-            self.assertIn("STAGED_OK", out)
+            self.assertTrue("STAGED_NESTED_OK" in out or "STAGED_OUTER_OK" in out, msg=f"stdout={out!r}")
 
 
 if __name__ == "__main__":
